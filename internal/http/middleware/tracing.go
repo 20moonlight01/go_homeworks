@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -41,10 +42,7 @@ func Tracing(next http.Handler) http.Handler {
 				status = http.StatusOK
 			}
 
-			route := chi.RouteContext(ctx).RoutePattern()
-			if route == "" {
-				route = UnknownRoute
-			}
+			route := matchedRoute(ctx)
 
 			span.SetName(r.Method + " " + route)
 			span.SetAttributes(
@@ -65,4 +63,11 @@ func Tracing(next http.Handler) http.Handler {
 
 		next.ServeHTTP(rec, r)
 	})
+}
+
+func matchedRoute(ctx context.Context) string {
+	if route := chi.RouteContext(ctx).RoutePattern(); route != "" {
+		return route
+	}
+	return UnknownRoute
 }

@@ -4,7 +4,6 @@ package trip_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 	"time"
@@ -35,8 +34,9 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 }
 
 func setupRepo(pool *pgxpool.Pool) (*repo.Repository, transaction.TxManager) {
-	txm := transaction.NewManager(pool)
-	r := repo.NewRepository(pool, 5*time.Second)
+	const timeout = 5 * time.Second
+	txm := transaction.NewManager(pool, timeout)
+	r := repo.NewRepository(pool, timeout)
 	return r, txm
 }
 
@@ -80,19 +80,37 @@ func TestRepository_Save_TransactionRollback(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	errRollback := errors.New("искусственная ошибка для проверки отката")
-
-	err = txm.Do(ctx, func(txCtx context.Context) error {
-		require.NoError(t, r.Save(txCtx, tr))
-
-		saved, err := r.GetByID(txCtx, tr.Id)
+	_, err = pool.Exec(ctx, `
+		CREATE FUNCTION fail_trip_history_for_rollback() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.trip_id::text = current_setting('tripgo.test_rollback_trip', true) THEN
+				IF NOT EXISTS (SELECT 1 FROM trips WHERE id = NEW.trip_id) THEN
+					RAISE EXCEPTION 'trip must already exist';
+				END IF;
+				RAISE EXCEPTION 'forced history insert failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER fail_trip_history_for_rollback BEFORE INSERT ON trip_status_history
+			FOR EACH ROW EXECUTE FUNCTION fail_trip_history_for_rollback();
+	`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := pool.Exec(ctx, `
+			DROP TRIGGER fail_trip_history_for_rollback ON trip_status_history;
+			DROP FUNCTION fail_trip_history_for_rollback();
+		`)
 		require.NoError(t, err)
-		require.Equal(t, tr.Id, saved.Id)
-
-		return errRollback
 	})
 
-	require.ErrorIs(t, err, errRollback)
+	err = txm.Do(ctx, func(txCtx context.Context) error {
+		exec := transaction.GetExecutor(txCtx, pool)
+		_, err := exec.Exec(txCtx, "SELECT set_config('tripgo.test_rollback_trip', $1, true)", tr.Id.String())
+		require.NoError(t, err)
+		return r.Save(txCtx, tr)
+	})
+	require.ErrorContains(t, err, "forced history insert failure")
 
 	var count int
 	err = pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tr.Id).Scan(&count)

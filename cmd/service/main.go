@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
 	"github.com/20moonlight01/go_homeworks/internal/container"
+	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
 func main() {
@@ -22,7 +23,7 @@ func main() {
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Printf("config load failed: %v", err)
+		telemetry.NewLogger(slog.LevelError).Error("config load failed", "error", err)
 		return err
 	}
 
@@ -34,10 +35,9 @@ func run() error {
 
 	c, err := container.New(ctx, reqCtx, cfg)
 	if err != nil {
-		log.Printf("container init failed: %v", err)
+		telemetry.NewLogger(slog.LevelError).Error("container init failed", "error", err)
 		return err
 	}
-	defer c.Close()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -48,9 +48,9 @@ func run() error {
 		}
 	}()
 
+	var serverErr error
 	select {
-	case err := <-errCh:
-		return err
+	case serverErr = <-errCh:
 	case <-ctx.Done():
 		c.Logger.Info("waiting for active requests on termination signal")
 	}
@@ -58,11 +58,17 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	if err := c.Server.Shutdown(shutdownCtx); err != nil {
-		c.Logger.Error("shutdown error", "error", err)
+	shutdownErr := c.Server.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
 		cancelRequests()
 		_ = c.Server.Close()
 	}
 
-	return nil
+	closeErr := c.Close(shutdownCtx)
+	if closeErr != nil {
+		c.Logger.Warn("shutdown deadline exceeded, forcing exit", "error", closeErr)
+	} else if shutdownErr != nil {
+		c.Logger.Error("HTTP shutdown failed", "error", shutdownErr)
+	}
+	return errors.Join(serverErr, shutdownErr, closeErr)
 }

@@ -15,7 +15,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
-func Init(ctx context.Context, serviceName string) (func(context.Context) error, error) {
+func Init(ctx context.Context, serviceName string, logger *slog.Logger) (func(context.Context) error, error) {
 	expTrace, err := otlptracehttp.New(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create trace exporter: %w", err)
@@ -54,7 +54,7 @@ func Init(ctx context.Context, serviceName string) (func(context.Context) error,
 	otel.SetMeterProvider(mp)
 
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		slog.Error("OTel error", "error", err)
+		logger.Warn("OTel error", "error", err)
 	}))
 
 	return func(ctx context.Context) error {

@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
@@ -39,16 +39,16 @@ type Container struct {
 }
 
 func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
-	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName)
-	if err != nil {
-		return nil, fmt.Errorf("init telemetry: %w", err)
-	}
-
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		lvl = slog.LevelInfo
 	}
 	logger := telemetry.NewLogger(lvl)
+
+	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init telemetry: %w", err)
+	}
 
 	pool, err := postgres.NewPool(ctx, cfg)
 	if err != nil {
@@ -56,7 +56,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("connection to db failed: %w", err)
 	}
 
-	txManager := transaction.NewManager(pool)
+	txManager := transaction.NewManager(pool, cfg.DBQueryTimeout)
 
 	tripRepo := trip.NewRepository(pool, cfg.DBQueryTimeout)
 
@@ -74,13 +74,13 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	hCreate := httpCreate.NewHandler(createUC)
 	hGet := httpGet.NewHandler(getUC)
 	hFinish := httpFinish.NewHandler(finishUC)
-	hService := httpService.NewHandler(pool)
+	hService := httpService.NewHandler(pool, cfg.DBQueryTimeout)
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recover(logger))
 	r.Use(middleware.Tracing)
 	r.Use(middleware.Logging(logger))
-	r.Use(middleware.Metrics)
+	r.Use(middleware.Metrics(otel.Meter("tripgo-http")))
 
 	apiHandler := &api.ServerInterfaceWrapper{
 		Handler: &apiAdapter{
@@ -123,12 +123,29 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}, nil
 }
 
-func (c *Container) Close() {
-	if c.shutdownTelemetry != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.shutdownTelemetry(ctx)
+func (c *Container) Close(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	c.Pool.Close()
-	c.Logger.Info("service stopped")
+
+	done := make(chan error, 1)
+	go func() {
+		err := c.shutdownTelemetry(ctx)
+		c.Pool.Close()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			c.Logger.WarnContext(ctx, "telemetry shutdown failed", "error", err)
+		}
+		c.Logger.InfoContext(ctx, "service stopped")
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

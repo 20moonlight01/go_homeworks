@@ -3,6 +3,7 @@ package transaction
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,43 +14,45 @@ type TxManager interface {
 }
 
 type Manager struct {
-	pool *pgxpool.Pool
-	opts pgx.TxOptions
+	pool    *pgxpool.Pool
+	opts    pgx.TxOptions
+	timeout time.Duration
 }
 
-func NewManager(pool *pgxpool.Pool) *Manager {
+func NewManager(pool *pgxpool.Pool, timeout time.Duration) *Manager {
 	return &Manager{
-		pool: pool,
-		opts: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		pool:    pool,
+		opts:    pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		timeout: timeout,
 	}
 }
 
-func (m *Manager) Do(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+func (m *Manager) Do(ctx context.Context, fn func(ctx context.Context) error) error {
 	tx, ok := GetTxFromContext(ctx)
 	if ok {
 		return fn(ctx)
 	}
 
-	tx, err = m.pool.BeginTx(ctx, m.opts)
+	beginCtx, cancelBegin := context.WithTimeout(ctx, m.timeout)
+	tx, err := m.pool.BeginTx(beginCtx, m.opts)
+	cancelBegin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 
 	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-		if err != nil {
-			_ = tx.Rollback(ctx)
-		}
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.timeout)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
 	}()
 
-	if err = fn(PutTxIntoContext(ctx, tx)); err != nil {
+	if err := fn(PutTxIntoContext(ctx, tx)); err != nil {
 		return err
 	}
 
-	if err = tx.Commit(ctx); err != nil {
+	commitCtx, cancelCommit := context.WithTimeout(ctx, m.timeout)
+	defer cancelCommit()
+	if err := tx.Commit(commitCtx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
 

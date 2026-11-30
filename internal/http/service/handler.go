@@ -7,6 +7,7 @@ import (
 	"time"
 
 	api "github.com/20moonlight01/go_homeworks/internal/generated"
+	"github.com/20moonlight01/go_homeworks/internal/http/ctxlog"
 )
 
 type Pinger interface {
@@ -14,11 +15,12 @@ type Pinger interface {
 }
 
 type Handler struct {
-	pinger Pinger
+	pinger  Pinger
+	timeout time.Duration
 }
 
-func NewHandler(p Pinger) *Handler {
-	return &Handler{pinger: p}
+func NewHandler(p Pinger, timeout time.Duration) *Handler {
+	return &Handler{pinger: p, timeout: timeout}
 }
 
 func (h *Handler) Health(w http.ResponseWriter, _ *http.Request) {
@@ -28,12 +30,15 @@ func (h *Handler) Health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) Ready(w http.ResponseWriter, r *http.Request) {
-	checkCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	checkCtx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
 
 	w.Header().Set("Content-Type", "application/json")
 
 	if err := h.pinger.Ping(checkCtx); err != nil {
+		if entry := ctxlog.FromContext(r.Context()); entry != nil {
+			entry.Err = err
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(api.HealthResponse{Status: api.Unavailable})
 		return
