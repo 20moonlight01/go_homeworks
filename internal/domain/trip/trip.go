@@ -19,15 +19,16 @@ type Point struct {
 }
 
 type Trip struct {
-	Id         uuid.UUID
-	UserId     uuid.UUID
-	DriverId   uuid.UUID
-	StartPoint Point
-	EndPoint   Point
-	Price      int64
-	Status     Status
-	StartedAt  time.Time
-	FinishedAt *time.Time
+	Id             uuid.UUID
+	UserId         uuid.UUID
+	DriverId       uuid.UUID
+	StartPoint     Point
+	EndPoint       Point
+	Price          int64
+	Status         Status
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	LastPositionAt *time.Time
 }
 
 func NewTrip(

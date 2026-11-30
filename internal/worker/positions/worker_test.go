@@ -5,12 +5,13 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/20moonlight01/go_homeworks/internal/model"
@@ -32,6 +33,7 @@ func TestWorker_CancelledByPosition(t *testing.T) {
 	queue <- trip
 
 	pending.Cancel(trip.Id)
+	assert.False(t, pending.TryAdd(trip), "старый элемент канала не должен ожить на новом тике")
 
 	gateway.EXPECT().RequestPosition(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
@@ -41,11 +43,24 @@ func TestWorker_CancelledByPosition(t *testing.T) {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, time.Second, slog.Default(), metrics, &wg)
+	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, slog.Default(), metrics, &wg)
 	pool.Run(ctx)
 
 	close(queue)
 	wg.Wait()
+}
+
+func TestWorkerPool_IdleWorkersAreNotActive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := make(chan model.StaleTrip)
+		var wg sync.WaitGroup
+		pool := pos.NewWorkerPool(queue, pos.NewPendingSet(), nil, 2, time.Second, slog.Default(), nil, &wg)
+		pool.Run(context.Background())
+		synctest.Wait()
+		assert.Zero(t, pool.ActiveWorkers())
+		close(queue)
+		wg.Wait()
+	})
 }
 
 func TestWorkerPool_Concurrency(t *testing.T) {
@@ -58,27 +73,19 @@ func TestWorkerPool_Concurrency(t *testing.T) {
 	gateway := NewMockpushGateway(ctrl)
 	metrics := NewMockworkerMetrics(ctrl)
 
-	var current, maxConcurrent atomic.Int64
+	started := make(chan struct{}, tasks)
+	release := make(chan struct{})
 
 	gateway.EXPECT().
 		RequestPosition(gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(ctx context.Context, tripID, driverID uuid.UUID) error {
-			cur := current.Add(1)
-			for {
-				prev := maxConcurrent.Load()
-				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
-					break
-				}
-			}
-			defer current.Add(-1)
-
+		DoAndReturn(func(ctx context.Context, _, _ uuid.UUID) error {
+			started <- struct{}{}
 			select {
-			case <-time.After(50 * time.Millisecond):
+			case <-release:
+				return nil
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-
-			return nil
 		}).
 		Times(tasks)
 
@@ -95,11 +102,16 @@ func TestWorkerPool_Concurrency(t *testing.T) {
 	close(queue)
 
 	var wg sync.WaitGroup
-	pool := pos.NewWorkerPool(queue, pending, gateway, workers, time.Second, time.Second, slog.Default(), metrics, &wg)
+	pool := pos.NewWorkerPool(queue, pending, gateway, workers, 5*time.Second, slog.Default(), metrics, &wg)
 	pool.Run(context.Background())
 
+	for i := 0; i < workers; i++ {
+		waitSignal(t, started)
+	}
+	assert.EqualValues(t, workers, pool.ActiveWorkers())
+	close(release)
 	wg.Wait()
-	assert.LessOrEqual(t, int(maxConcurrent.Load()), workers)
+	assert.Zero(t, pool.ActiveWorkers())
 }
 
 func TestWorker_PushError(t *testing.T) {
@@ -131,14 +143,14 @@ func TestWorker_PushError(t *testing.T) {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, time.Second, slog.Default(), metrics, &wg)
+	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, slog.Default(), metrics, &wg)
 	pool.Run(ctx)
 
 	close(queue)
 	wg.Wait()
 }
 
-func TestWorkerPool_DrainOnCancel(t *testing.T) {
+func TestWorkerPool_DrainOnQueueClose(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -147,7 +159,8 @@ func TestWorkerPool_DrainOnCancel(t *testing.T) {
 
 	const tasks = 5
 	processed := make(chan struct{}, tasks)
-	defer close(processed)
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
 
 	pending := pos.NewPendingSet()
 	queue := make(chan model.StaleTrip, tasks)
@@ -162,6 +175,14 @@ func TestWorkerPool_DrainOnCancel(t *testing.T) {
 	gateway.EXPECT().
 		RequestPosition(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, tripID, driverID uuid.UUID) error {
+			if tripID == ids[0] {
+				close(firstStarted)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 			processed <- struct{}{}
 			return nil
 		}).
@@ -171,22 +192,94 @@ func TestWorkerPool_DrainOnCancel(t *testing.T) {
 	metrics.EXPECT().RecordRequestDuration(gomock.Any(), gomock.Any(), "success").Times(tasks)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	var wg sync.WaitGroup
-	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, 2*time.Second, slog.Default(), metrics, &wg)
-
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer drainCancel()
-	pool.SetDrainContext(drainCtx)
-
+	pool := pos.NewWorkerPool(queue, pending, gateway, 1, 5*time.Second, slog.Default(), metrics, &wg)
 	pool.Run(ctx)
 
-	cancel()
+	waitSignal(t, firstStarted)
 	close(queue)
+	close(release)
 	wg.Wait()
 
 	assert.Len(t, processed, tasks)
 	for _, id := range ids {
 		assert.False(t, pending.Contains(id), "pending должен быть очищен после обработки")
+	}
+}
+
+func TestWorker_ContinuesAfterPushPanic(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	gateway := NewMockpushGateway(ctrl)
+	metrics := NewMockworkerMetrics(ctrl)
+	pending := pos.NewPendingSet()
+	first, next := model.StaleTrip{Id: uuid.New()}, model.StaleTrip{Id: uuid.New()}
+	queue := make(chan model.StaleTrip, 2)
+	pending.TryAdd(first)
+	pending.TryAdd(next)
+	queue <- first
+	queue <- next
+	close(queue)
+
+	gomock.InOrder(
+		gateway.EXPECT().RequestPosition(gomock.Any(), first.Id, first.DriverId).
+			Do(func(context.Context, uuid.UUID, uuid.UUID) { panic("push gateway panic") }),
+		gateway.EXPECT().RequestPosition(gomock.Any(), next.Id, next.DriverId).Return(nil),
+	)
+	for _, result := range []string{"error", "success"} {
+		metrics.EXPECT().IncPositionRequest(gomock.Any(), result)
+		metrics.EXPECT().RecordRequestDuration(gomock.Any(), gomock.Any(), result)
+	}
+
+	var wg sync.WaitGroup
+	pool := pos.NewWorkerPool(queue, pending, gateway, 1, time.Second, slog.Default(), metrics, &wg)
+	pool.Run(context.Background())
+	wg.Wait()
+	assert.False(t, pending.Contains(first.Id))
+	assert.Zero(t, pool.ActiveWorkers())
+}
+
+func TestWorkerPool_CancelStopsPushAndDropsQueue(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	gateway := NewMockpushGateway(ctrl)
+	metrics := NewMockworkerMetrics(ctrl)
+	pending := pos.NewPendingSet()
+	first, next := model.StaleTrip{Id: uuid.New()}, model.StaleTrip{Id: uuid.New()}
+	queue := make(chan model.StaleTrip, 2)
+	pending.TryAdd(first)
+	pending.TryAdd(next)
+	queue <- first
+	queue <- next
+	close(queue)
+
+	started := make(chan struct{})
+	gateway.EXPECT().RequestPosition(gomock.Any(), first.Id, first.DriverId).
+		DoAndReturn(func(ctx context.Context, _, _ uuid.UUID) error {
+			close(started)
+			<-ctx.Done()
+			assert.ErrorIs(t, ctx.Err(), context.Canceled)
+			return ctx.Err()
+		})
+	metrics.EXPECT().IncPositionRequest(gomock.Any(), "error")
+	metrics.EXPECT().RecordRequestDuration(gomock.Any(), gomock.Any(), "error")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	pool := pos.NewWorkerPool(queue, pending, gateway, 1, 5*time.Second, slog.Default(), metrics, &wg)
+	pool.Run(ctx)
+	waitSignal(t, started)
+	cancel()
+	wg.Wait()
+	assert.Len(t, queue, 1)
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "не дождались сигнала")
 	}
 }

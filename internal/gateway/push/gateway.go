@@ -9,24 +9,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 type Gateway struct {
-	client  *http.Client
-	baseURL string
+	client    *http.Client
+	transport *http.Transport
+	baseURL   string
 }
 
 func NewGateway(baseURL string, timeout time.Duration) *Gateway {
+	transport := &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 10,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &Gateway{
 		client: &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 10,
-				IdleConnTimeout:     90 * time.Second,
-			},
+			Timeout:   timeout,
+			Transport: otelhttp.NewTransport(transport),
 		},
-		baseURL: baseURL,
+		transport: transport,
+		baseURL:   baseURL,
 	}
 }
 
@@ -77,7 +81,5 @@ func (g *Gateway) RequestPosition(ctx context.Context, tripId, driverId uuid.UUI
 }
 
 func (g *Gateway) Close() {
-	if g.client != nil {
-		g.client.CloseIdleConnections()
-	}
+	g.transport.CloseIdleConnections()
 }

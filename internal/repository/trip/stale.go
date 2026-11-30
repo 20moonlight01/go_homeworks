@@ -6,6 +6,7 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
 	"github.com/20moonlight01/go_homeworks/internal/model"
@@ -21,7 +22,9 @@ func (r *Repository) SelectStale(ctx context.Context, staleAfter time.Duration) 
 		Select("id", "driver_id", "started_at", "last_position_at").
 		From("trips").
 		Where(sq.Eq{"status": string(domain.StatusActive)}).
-		Where(sq.Expr("COALESCE(last_position_at, started_at) < now() - ?::interval", staleAfter.String())).
+		Where(sq.Expr("COALESCE(last_position_at, started_at) < now() - ?::interval",
+			pgtype.Interval{Microseconds: staleAfter.Microseconds(), Valid: true},
+		)).
 		OrderBy("COALESCE(last_position_at, started_at) ASC").
 		ToSql()
 	if err != nil {

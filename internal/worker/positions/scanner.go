@@ -53,11 +53,11 @@ func (s *Scanner) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	s.logger.InfoContext(ctx, "scanner started", "interval", s.interval, "stale_after", s.staleAfter)
+	defer s.logger.InfoContext(ctx, "scanner stopped")
 
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-			s.logger.InfoContext(ctx, "scanner stopped")
 			return
 		case <-ticker.C():
 			s.scan(ctx)
@@ -72,12 +72,17 @@ func (s *Scanner) scan(ctx context.Context) {
 
 	trips, err := s.repo.SelectStale(ctx, s.staleAfter)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "select stale trips failed", "error", err)
+		if ctx.Err() == nil {
+			s.logger.ErrorContext(ctx, "select stale trips failed", "error", err)
+		}
 		return
 	}
 	spanCtx := trace.SpanContextFromContext(ctx)
 
 	for _, t := range trips {
+		if ctx.Err() != nil {
+			return
+		}
 		t.CheckSpanContext = spanCtx
 
 		if !s.pending.TryAdd(t) {
@@ -89,7 +94,7 @@ func (s *Scanner) scan(ctx context.Context) {
 		case s.queue <- t:
 			s.metrics.IncStaleCheck(ctx, "queued")
 		default:
-			s.pending.Remove(t.Id)
+			s.pending.remove(t.Id)
 			s.metrics.IncStaleCheck(ctx, "dropped")
 			s.logger.WarnContext(ctx, "position queue full, trip dropped",
 				"trip_id", t.Id,

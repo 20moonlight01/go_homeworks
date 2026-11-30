@@ -57,6 +57,15 @@ func TestRepository_SelectStale(t *testing.T) {
 	assert.Contains(t, ids, staleNoPos.Id, "stale active без координат должна попасть")
 	assert.NotContains(t, ids, freshWithPos.Id, "свежая active не должна попасть")
 	assert.NotContains(t, ids, completed.Id, "completed не должна попасть")
+
+	result, err = r.SelectStale(ctx, 500*time.Microsecond)
+	require.NoError(t, err)
+	ids = ids[:0]
+	for _, s := range result {
+		ids = append(ids, s.Id)
+	}
+	assert.Contains(t, ids, staleNoPos.Id)
+	assert.NotContains(t, ids, completed.Id)
 }
 
 func insertTripRaw(t *testing.T, pool *pgxpool.Pool, tr *domain.Trip, lastPositionAt *time.Time) {

@@ -172,17 +172,19 @@ flowchart TD
     Scanner -- "2. TryAdd (дедупликация)" --> PendingSet
     Scanner -- "3. Неблокирующая постановка" --> Queue
 
-    Scanner -. "Если очередь полна (default)" .-> Drop["tripgo.stale_checks{result='dropped'} <br/> + Warn лог <br/> (pending.Remove)"]
+    Scanner -. "Если очередь полна (default)" .-> Drop["tripgo.stale_checks{result='dropped'} <br/> + Warn лог <br/> (снятие резерва)"]
     
     Queue -- "4. Забирают задачи" --> W1
     Queue -- "4. Забирают задачи" --> W2
-    W1 -- "5. Проверка и Remove" --> PendingSet
-    W2 -- "5. Проверка и Remove" --> PendingSet
+    W1 -- "5. Захват задачи" --> PendingSet
+    W2 -- "5. Захват задачи" --> PendingSet
     W1 -- "6. HTTP POST (REQUEST_POSITION)" --> Push
     W2 -- "6. HTTP POST (REQUEST_POSITION)" --> Push
+    W1 -- "7. Снятие резерва после запроса" --> PendingSet
+    W2 -- "7. Снятие резерва после запроса" --> PendingSet
 
     Coord(["POST /positions (Хендлер)"]) -- "Пришла координата <br/> (Cancel)" --> PendingSet
-    W1 -. "Если в pendingSet нет - отмена" .-> Cancelled["tripgo.position_requests{result='cancelled'}"]
+    W1 -. "Если задача отменена" .-> Cancelled["tripgo.position_requests{result='cancelled'}"]
     
     classDef db fill:#f9f,stroke:#333,stroke-width:2px;
     classDef external fill:#bbf,stroke:#333,stroke-width:2px;
@@ -201,9 +203,9 @@ flowchart TD
 
 - Очередь - буферизованный канал на `POSITION_QUEUE_SIZE` задач.
 
-- Воркеры - `POSITION_WORKERS` горутин. Читают задачу, проверяют, что она всё ещё в `pendingSet` (если нет - значит, пришла координата, result="cancelled"), убирают из `pendingSet`, ходят в Push Service с таймаутом `PUSH_REQUEST_TIMEOUT`.
+- Воркеры — `POSITION_WORKERS` горутин. Воркер захватывает задачу под мьютексом, вызывает Push Service с таймаутом `PUSH_REQUEST_TIMEOUT` и только после обработки снимает резерв.
 
-- Отмена координатой - при успешном `POST /positions` usecase вызывает `pendingSet.Cancel(trip_id)`. Задача, которая уже в канале, при обработке отбрасывается.
+- При успешном `POST /positions` usecase вызывает `pendingSet.Cancel(trip_id)`. Ещё не начатая задача помечается отменённой: воркер отбросит её с `result="cancelled"`. Уже начатый HTTP-запрос не отменяется и продолжает блокировать повторную постановку.
 
 Что произойдёт при исчерпании очереди:
 
@@ -225,7 +227,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_stale_check_idx
 
 - Таймер подменяем через интерфейс Ticker и TickerFactory, в тестах - MockTicker.
 
-- Очередь - буферизованный канал, постановка неблокирующая (select с default). При переполнении - dropped + Warn, pending.Remove.
+- Очередь - буферизованный канал, постановка неблокирующая (select с default). При переполнении - `dropped` + Warn, резерв снимается.
 
 - Дедупликация - `pendingSet` (map + sync.Mutex), доступен сканеру, воркерам и хендлеру координаты.
 
@@ -235,15 +237,15 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_stale_check_idx
 
 - `last_position_at` обновляется через `GREATEST(COALESCE(last_position_at, $1), $1)` - старая координата не состарит поездку, сравнение в SQL, не в Go.
 
-- Если UPDATE вернул 0 rows (поездка completed или удалена) - дочитываем через GetByID, различаем 404/409, транзакция откатывается.
+- Перед вставкой блокируем строку поездки (`SELECT ... FOR UPDATE`) в той же транзакции, чтобы её нельзя было завершить между проверкой и записью. Для отсутствующей поездки возвращаем `404 trip_not_found`, для завершённой — `409 trip_completed`. В ответах с поездкой `last_position_at` передаётся, если была сохранена точка.
 
 ### Worker pool и остановка
 
 - `POSITION_WORKERS` воркеров, фиксированное число, запускаются при старте.
 
-- `pending.Remove` - в двух местах: воркер (до запроса в Push) и хендлер координаты (через positionCanceller).
+- `workers.active` считает только воркеров, которые обрабатывают задачу; в простое значение равно нулю. Паника при обработке задачи логируется, воркер продолжает работу.
 
-- При остановке: `workerCancel` → сканер завершился → `close(queue)` → воркеры drain в рамках внешнего `SHUTDOWN_TIMEOUT` (передаётся из main через `StopWorkers(ctx)` / `SetDrainContext`) → `workerWG.Wait()`. drain использует `context.WithoutCancel` + внешний дедлайн, не создаёт свой таймер.
+- При остановке HTTP-сервер дожидается текущих запросов, сканер останавливается и закрывает очередь, воркеры дочитывают её, затем закрываются клиенты и пул БД. `SHUTDOWN_TIMEOUT` общий для всех этапов; если его не хватило, отменяются и незавершённые пуши, а процесс выходит принудительно.
 
 - `goleak.VerifyTestMain` в `worker/positions`.
 
@@ -263,7 +265,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_stale_check_idx
 
 - Для добавления `trace_id` в логи используется кастомный `traceHandler`, который переопределяет `WithAttrs`.
 
-- Для корректной работы `Tracing` я отказалась от использования `otelhttp`, т.к. его неудобно применять, если требуются шаблонные маршруты и кастомное отображение ошибок в спанах (бизнес-ошибки я также отмечаю в корневом спане). Используется `statusRecorder` с начальным статусом 0 (чтобы перехватывать 4xx и 5xx ошибки).
+- Для входящего `Tracing` я отказалась от использования `otelhttp` (он используется для исходящих запросов в Push Service), т.к. его неудобно применять, если требуются шаблонные маршруты и кастомное отображение ошибок в спанах (бизнес-ошибки я также отмечаю в корневом спане). Используется `statusRecorder` с начальным статусом 0 (чтобы перехватывать 4xx и 5xx ошибки).
 
 - Если коллектор недоступен, сервис продолжает работать, а ошибки экспорта логируются.
 

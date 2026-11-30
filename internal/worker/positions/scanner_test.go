@@ -3,6 +3,7 @@ package positions_test
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,23 +23,23 @@ func TestScanner_Duplicate(t *testing.T) {
 	metrics := NewMockscannerMetrics(ctrl)
 	ticker := NewMockTicker(ctrl)
 
-	tickCh := make(chan time.Time, 2)
+	tickCh := make(chan time.Time, 1)
 	ticker.EXPECT().C().Return(tickCh).AnyTimes()
 	ticker.EXPECT().Stop()
 
 	trip := model.StaleTrip{Id: uuid.New(), DriverId: uuid.New()}
-	repo.EXPECT().SelectStale(gomock.Any(), time.Minute).Return([]model.StaleTrip{trip}, nil).Times(2)
+	repo.EXPECT().SelectStale(gomock.Any(), time.Minute).Return([]model.StaleTrip{trip}, nil).Times(4)
 
 	queuedDone := make(chan struct{})
-	dupDone := make(chan struct{})
+	dupDone := make(chan struct{}, 3)
 
 	gomock.InOrder(
 		metrics.EXPECT().IncStaleCheck(gomock.Any(), "queued").Do(func(context.Context, string) {
 			close(queuedDone)
 		}),
 		metrics.EXPECT().IncStaleCheck(gomock.Any(), "duplicate").Do(func(context.Context, string) {
-			close(dupDone)
-		}),
+			dupDone <- struct{}{}
+		}).Times(3),
 	)
 
 	pending := pos.NewPendingSet()
@@ -48,6 +49,7 @@ func TestScanner_Duplicate(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -55,13 +57,46 @@ func TestScanner_Duplicate(t *testing.T) {
 	}()
 
 	tickCh <- time.Now()
-	<-queuedDone
-
+	waitSignal(t, queuedDone)
 	tickCh <- time.Now()
-	<-dupDone
+	waitSignal(t, dupDone)
+
+	gateway := NewMockpushGateway(ctrl)
+	workerMetrics := NewMockworkerMetrics(ctrl)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	gateway.EXPECT().RequestPosition(gomock.Any(), trip.Id, trip.DriverId).
+		DoAndReturn(func(ctx context.Context, _, _ uuid.UUID) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	workerMetrics.EXPECT().IncPositionRequest(gomock.Any(), "success")
+	workerMetrics.EXPECT().RecordRequestDuration(gomock.Any(), gomock.Any(), "success")
+
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	var wg sync.WaitGroup
+	workers := pos.NewWorkerPool(queue, pending, gateway, 2, 10*time.Second, slog.Default(), workerMetrics, &wg)
+	workers.Run(workerCtx)
+	waitSignal(t, started)
+	tickCh <- time.Now()
+	waitSignal(t, dupDone)
+
+	pending.Cancel(trip.Id)
+	tickCh <- time.Now()
+	waitSignal(t, dupDone)
 
 	cancel()
 	<-done
+	close(queue)
+	close(release)
+	wg.Wait()
+	assert.True(t, pending.TryAdd(trip), "после завершения пуша поездка снова доступна для опроса")
 }
 
 func TestScanner_QueueFull(t *testing.T) {

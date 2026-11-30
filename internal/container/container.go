@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,10 +44,9 @@ type Container struct {
 
 	shutdownTelemetry func(context.Context) error
 
-	scanner      *positions.Scanner
-	workerCancel context.CancelFunc
-	workerWG     sync.WaitGroup
-	workerPool   *positions.WorkerPool
+	scannerCancel context.CancelFunc
+	workerCancel  context.CancelFunc
+	workerWG      sync.WaitGroup
 
 	pushGateway *push.Gateway
 }
@@ -160,24 +158,18 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		Pool:              pool,
 		Server:            srv,
 		shutdownTelemetry: shutdownTelemetry,
-		scanner:           scanner,
-		workerWG:          sync.WaitGroup{},
 		pushGateway:       pushGateway,
 	}
 
-	workerCtx, workerCancel := context.WithCancel(context.Background())
-	c.workerCancel = workerCancel
 	workerPool := positions.NewWorkerPool(
 		queue,
 		pending,
 		pushGateway,
 		int(cfg.PositionWorkers),
 		cfg.PushRequestTimeout,
-		cfg.ShutdownTimeout,
 		logger, nil,
 		&c.workerWG,
 	)
-	c.workerPool = workerPool
 
 	workerMetrics, err := telemetry.NewWorkerMetrics(
 		func() int64 { return int64(len(queue)) },
@@ -190,47 +182,51 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init worker metrics: %w", err)
 	}
 
-	c.scanner.SetMetrics(workerMetrics)
-	c.workerPool.SetMetrics(workerMetrics)
+	scanner.SetMetrics(workerMetrics)
+	workerPool.SetMetrics(workerMetrics)
+
+	appCtx := context.WithoutCancel(baseCtx)
+	scannerCtx, scannerCancel := context.WithCancel(appCtx)
+	workerCtx, workerCancel := context.WithCancel(appCtx)
+	c.scannerCancel = scannerCancel
+	c.workerCancel = workerCancel
 
 	c.workerWG.Add(1)
 	go func() {
 		defer c.workerWG.Done()
-		scanner.Run(workerCtx)
-		close(queue)
+		defer close(queue)
+		scanner.Run(scannerCtx)
 	}()
 	workerPool.Run(workerCtx)
 
 	return c, nil
 }
 
-func (c *Container) Close(ctx context.Context) {
-	c.workerPool.SetDrainContext(ctx)
-	c.workerCancel()
+func (c *Container) Close(ctx context.Context) error {
+	c.scannerCancel()
+	defer c.workerCancel()
 
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
 		c.workerWG.Wait()
-		close(done)
+		c.pushGateway.Close()
+		err := c.shutdownTelemetry(ctx)
+		c.Pool.Close()
+		done <- err
 	}()
 
 	select {
-	case <-done:
-		c.Logger.Info("workers stopped gracefully")
+	case err := <-done:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			c.Logger.WarnContext(ctx, "telemetry shutdown failed", "error", err)
+		}
+		c.Logger.InfoContext(ctx, "workers stopped gracefully")
+		c.Logger.InfoContext(ctx, "service stopped")
+		return nil
 	case <-ctx.Done():
-		c.Logger.Warn("workers shutdown deadline exceeded", "error", ctx.Err())
+		return ctx.Err()
 	}
-
-	if c.shutdownTelemetry != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.shutdownTelemetry(ctx)
-	}
-
-	if c.pushGateway != nil {
-		c.pushGateway.Close()
-		c.Logger.Info("http client for push service stopped")
-	}
-	c.Pool.Close()
-	c.Logger.Info("service stopped")
 }

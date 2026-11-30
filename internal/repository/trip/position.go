@@ -15,6 +15,14 @@ func (r *Repository) SavePosition(ctx context.Context, p *domain.Position) (*dom
 	ctx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
 
+	t, err := r.GetByIDForUpdate(ctx, p.TripId)
+	if err != nil {
+		return nil, err
+	}
+	if t.Status != domain.StatusActive {
+		return nil, domain.ErrTripCompleted
+	}
+
 	exec := r.exec(ctx)
 
 	sqlText, args, err := psqlBuilder.
@@ -39,6 +47,7 @@ func (r *Repository) SavePosition(ctx context.Context, p *domain.Position) (*dom
 			"GREATEST(COALESCE(last_position_at, ?), ?)", p.RecordedAt, p.RecordedAt,
 		)).
 		Where(sq.Eq{"id": p.TripId}).
+		Where("status = ?", string(domain.StatusActive)).
 		ToSql()
 	if err != nil {
 		return nil, fmt.Errorf("build update last_position_at query: %w", err)
@@ -49,13 +58,6 @@ func (r *Repository) SavePosition(ctx context.Context, p *domain.Position) (*dom
 		return nil, fmt.Errorf("update last_position_at: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		t, getErr := r.GetByID(ctx, p.TripId)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if t.Status != domain.StatusActive {
-			return nil, domain.ErrTripCompleted
-		}
 		return nil, fmt.Errorf("update last_position_at: no rows affected")
 	}
 
