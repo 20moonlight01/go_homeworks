@@ -31,6 +31,7 @@ import (
 	httpGet "github.com/20moonlight01/go_homeworks/internal/http/trip/get"
 	httpCreatePosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/create"
 	httpListPosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/list"
+	"github.com/20moonlight01/go_homeworks/internal/infra/kafka"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres/transaction"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
@@ -57,7 +58,8 @@ type Container struct {
 	workerCancel  context.CancelFunc
 	workerWG      sync.WaitGroup
 
-	pushGateway *push.Gateway
+	pushGateway   *push.Gateway
+	eventProducer *kafka.Producer
 }
 
 func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
@@ -89,11 +91,18 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init metrics: %w", err)
 	}
 
+	eventProducer, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.TripEventsTopic, cfg.BrokerRequestTimeout)
+	if err != nil {
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init event producer: %w", err)
+	}
+
 	pending := positions.NewPendingSet()
 
 	createUC := create.NewUsecase(tripRepo, txManager, logger, metrics)
 	getUC := get.NewUsecase(tripRepo)
-	finishUC := finish.NewUsecase(tripRepo, txManager, logger, metrics)
+	finishUC := finish.NewUsecase(tripRepo, txManager, eventProducer, logger, metrics)
 	savePositionUC := savePosition.NewUsecase(tripRepo, txManager, logger, metrics, pending)
 	listPositionsUC := listPosition.NewUsecase(tripRepo, tripRepo)
 
@@ -105,6 +114,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		listPositions: grpcList.NewHandler(listPositionsUC),
 	})
 	if err != nil {
+		_ = eventProducer.Close()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init grpc server: %w", err)
@@ -164,6 +174,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout)
 	if err != nil {
 		grpcServer.Stop()
+		_ = eventProducer.Close()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init push gateway: %w", err)
@@ -188,6 +199,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		GRPCServer:        grpcServer,
 		shutdownTelemetry: shutdownTelemetry,
 		pushGateway:       pushGateway,
+		eventProducer:     eventProducer,
 	}
 
 	workerPool := positions.NewWorkerPool(
@@ -207,6 +219,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	if err != nil {
 		_ = pushGateway.Close()
 		grpcServer.Stop()
+		_ = eventProducer.Close()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init worker metrics: %w", err)
@@ -241,6 +254,9 @@ func (c *Container) Close(ctx context.Context) error {
 		c.workerWG.Wait()
 		if err := c.pushGateway.Close(); err != nil {
 			c.Logger.WarnContext(ctx, "close push client failed", "error", err)
+		}
+		if err := c.eventProducer.Close(); err != nil {
+			c.Logger.WarnContext(ctx, "close event producer failed", "error", err)
 		}
 		err := c.shutdownTelemetry(ctx)
 		c.Pool.Close()

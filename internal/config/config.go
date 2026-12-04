@@ -35,6 +35,10 @@ type Config struct {
 	PositionQueueSize     int32
 	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
+
+	BrokerBrokers        []string
+	BrokerRequestTimeout time.Duration
+	TripEventsTopic      string
 }
 
 func Load() (*Config, error) {
@@ -44,6 +48,7 @@ func Load() (*Config, error) {
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		OTELServiceName: os.Getenv("OTEL_SERVICE_NAME"),
 		PushGRPCAddr:    os.Getenv("PUSH_GRPC_ADDR"),
+		TripEventsTopic: strings.TrimSpace(os.Getenv("TRIP_EVENTS_TOPIC")),
 	}
 
 	if cfg.HTTPAddr == "" {
@@ -60,6 +65,16 @@ func Load() (*Config, error) {
 	}
 	if cfg.PushGRPCAddr == "" {
 		return nil, errors.New("PUSH_GRPC_ADDR is required")
+	}
+	if cfg.TripEventsTopic == "" {
+		return nil, errors.New("TRIP_EVENTS_TOPIC is required")
+	}
+	for _, broker := range strings.Split(os.Getenv("BROKER_BROKERS"), ",") {
+		broker = strings.TrimSpace(broker)
+		if broker == "" {
+			return nil, errors.New("BROKER_BROKERS must contain a comma-separated list of broker addresses")
+		}
+		cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
 	}
 
 	cfg.LogLevel = "info"
@@ -122,6 +137,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.PushRequestTimeout, err = getDuration("PUSH_REQUEST_TIMEOUT"); err != nil {
+		return nil, err
+	}
+	if cfg.BrokerRequestTimeout, err = getDurationDefault("BROKER_REQUEST_TIMEOUT", 2*time.Second); err != nil {
 		return nil, err
 	}
 

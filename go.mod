@@ -11,6 +11,7 @@ tool (
 )
 
 require (
+	github.com/segmentio/kafka-go v0.4.49
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.12
 )
