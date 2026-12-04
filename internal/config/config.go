@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	HTTPAddr        string
+	GRPCAddr        string
 	LogLevel        string
 	ShutdownTimeout time.Duration
 
@@ -39,6 +40,7 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		HTTPAddr:        os.Getenv("HTTP_ADDR"),
+		GRPCAddr:        os.Getenv("GRPC_ADDR"),
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		OTELServiceName: os.Getenv("OTEL_SERVICE_NAME"),
 		PushHTTPURL:     os.Getenv("PUSH_HTTP_URL"),
@@ -46,6 +48,9 @@ func Load() (*Config, error) {
 
 	if cfg.HTTPAddr == "" {
 		return nil, errors.New("HTTP_ADDR is required")
+	}
+	if cfg.GRPCAddr == "" {
+		return nil, errors.New("GRPC_ADDR is required")
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")

@@ -11,11 +11,18 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
+	"google.golang.org/grpc"
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
 	"github.com/20moonlight01/go_homeworks/internal/gateway/push"
 	api "github.com/20moonlight01/go_homeworks/internal/generated"
+	grpctransport "github.com/20moonlight01/go_homeworks/internal/grpc"
+	grpcAdd "github.com/20moonlight01/go_homeworks/internal/grpc/trip/addposition"
+	grpcCreate "github.com/20moonlight01/go_homeworks/internal/grpc/trip/create"
+	grpcFinish "github.com/20moonlight01/go_homeworks/internal/grpc/trip/finish"
+	grpcGet "github.com/20moonlight01/go_homeworks/internal/grpc/trip/get"
+	grpcList "github.com/20moonlight01/go_homeworks/internal/grpc/trip/listpositions"
 	"github.com/20moonlight01/go_homeworks/internal/http/domainerror"
 	"github.com/20moonlight01/go_homeworks/internal/http/middleware"
 	httpService "github.com/20moonlight01/go_homeworks/internal/http/service"
@@ -38,10 +45,11 @@ import (
 )
 
 type Container struct {
-	Config *config.Config
-	Logger *slog.Logger
-	Pool   *pgxpool.Pool
-	Server *http.Server
+	Config     *config.Config
+	Logger     *slog.Logger
+	Pool       *pgxpool.Pool
+	Server     *http.Server
+	GRPCServer *grpc.Server
 
 	shutdownTelemetry func(context.Context) error
 
@@ -88,6 +96,19 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	finishUC := finish.NewUsecase(tripRepo, txManager, logger, metrics)
 	savePositionUC := savePosition.NewUsecase(tripRepo, txManager, logger, metrics, pending)
 	listPositionsUC := listPosition.NewUsecase(tripRepo, tripRepo)
+
+	grpcServer, err := grpctransport.NewServer(logger, &grpcAdapter{
+		create:        grpcCreate.NewHandler(createUC),
+		get:           grpcGet.NewHandler(getUC),
+		finish:        grpcFinish.NewHandler(finishUC),
+		addPosition:   grpcAdd.NewHandler(savePositionUC),
+		listPositions: grpcList.NewHandler(listPositionsUC),
+	})
+	if err != nil {
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init grpc server: %w", err)
+	}
 
 	hCreate := httpCreate.NewHandler(createUC)
 	hGet := httpGet.NewHandler(getUC)
@@ -158,6 +179,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		Logger:            logger,
 		Pool:              pool,
 		Server:            srv,
+		GRPCServer:        grpcServer,
 		shutdownTelemetry: shutdownTelemetry,
 		pushGateway:       pushGateway,
 	}
@@ -178,6 +200,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	)
 	if err != nil {
 		pushGateway.Close()
+		grpcServer.GracefulStop()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init worker metrics: %w", err)
