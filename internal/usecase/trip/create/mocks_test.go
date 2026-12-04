@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	trip "github.com/20moonlight01/go_homeworks/internal/domain/trip"
+	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -39,6 +40,21 @@ func NewMocktripRepository(ctrl *gomock.Controller) *MocktripRepository {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 	return m.recorder
+}
+
+// InsertProcessedCommand mocks base method.
+func (m *MocktripRepository) InsertProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertProcessedCommand", ctx, commandID, tripID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertProcessedCommand indicates an expected call of InsertProcessedCommand.
+func (mr *MocktripRepositoryMockRecorder) InsertProcessedCommand(ctx, commandID, tripID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertProcessedCommand", reflect.TypeOf((*MocktripRepository)(nil).InsertProcessedCommand), ctx, commandID, tripID)
 }
 
 // Save mocks base method.
