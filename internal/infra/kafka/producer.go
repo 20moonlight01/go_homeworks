@@ -30,21 +30,7 @@ func NewProducer(brokers []string, topic string, timeout time.Duration) (*Produc
 	if err != nil {
 		return nil, err
 	}
-	transport := &kafkago.Transport{DialTimeout: timeout}
-	writer := &brokerWriter{
-		Writer: &kafkago.Writer{
-			Addr:         kafkago.TCP(brokers...),
-			Balancer:     &kafkago.Hash{},
-			BatchSize:    1,
-			MaxAttempts:  1,
-			RequiredAcks: kafkago.RequireAll,
-			ReadTimeout:  timeout,
-			WriteTimeout: timeout,
-			Transport:    transport,
-		},
-		transport: transport,
-	}
-	return &Producer{writer: writer, topic: topic, timeout: timeout, telemetry: telemetry}, nil
+	return &Producer{writer: newBrokerWriter(brokers, timeout), topic: topic, timeout: timeout, telemetry: telemetry}, nil
 }
 
 func (p *Producer) PublishTripCompleted(ctx context.Context, t *trip.Trip) error {
@@ -73,6 +59,23 @@ func (p *Producer) Close() error {
 type brokerWriter struct {
 	*kafkago.Writer
 	transport *kafkago.Transport
+}
+
+func newBrokerWriter(brokers []string, timeout time.Duration) *brokerWriter {
+	transport := &kafkago.Transport{DialTimeout: timeout}
+	return &brokerWriter{
+		Writer: &kafkago.Writer{
+			Addr:         kafkago.TCP(brokers...),
+			Balancer:     &kafkago.Hash{},
+			BatchSize:    1,
+			MaxAttempts:  1,
+			RequiredAcks: kafkago.RequireAll,
+			ReadTimeout:  timeout,
+			WriteTimeout: timeout,
+			Transport:    transport,
+		},
+		transport: transport,
+	}
 }
 
 func (w *brokerWriter) Close() error {

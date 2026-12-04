@@ -16,16 +16,17 @@ type commandHandler interface {
 }
 
 type Consumer struct {
-	brokers []string
-	group   string
-	topic   string
-	timeout time.Duration
-	handler commandHandler
-	logger  *slog.Logger
+	brokers  []string
+	group    string
+	topic    string
+	dlqTopic string
+	timeout  time.Duration
+	handler  commandHandler
+	logger   *slog.Logger
 }
 
-func NewConsumer(brokers []string, group, topic string, timeout time.Duration, handler commandHandler, logger *slog.Logger) *Consumer {
-	return &Consumer{brokers: brokers, group: group, topic: topic, timeout: timeout, handler: handler, logger: logger}
+func NewConsumer(brokers []string, group, topic, dlqTopic string, timeout time.Duration, handler commandHandler, logger *slog.Logger) *Consumer {
+	return &Consumer{brokers: brokers, group: group, topic: topic, dlqTopic: dlqTopic, timeout: timeout, handler: handler, logger: logger}
 }
 
 func (c *Consumer) Run(ctx, drainCtx context.Context) error {
@@ -38,6 +39,17 @@ func (c *Consumer) Run(ctx, drainCtx context.Context) error {
 		return fmt.Errorf("register consumer lag: %w", err)
 	}
 	defer closeLag()
+
+	dlq, err := newDeadLetterPublisher(c.brokers, c.dlqTopic, c.timeout)
+	if err != nil {
+		return fmt.Errorf("init DLQ publisher: %w", err)
+	}
+	defer func() {
+		if err := dlq.writer.Close(); err != nil {
+			c.logger.WarnContext(drainCtx, "close DLQ writer failed", "error", err)
+		}
+	}()
+	processor := &commandProcessor{handler: c.handler, logger: c.logger, telemetry: telemetry, dlq: dlq}
 
 	dialer := &kafkago.Dialer{Timeout: c.timeout}
 	group, err := kafkago.NewConsumerGroup(kafkago.ConsumerGroupConfig{
@@ -65,13 +77,13 @@ func (c *Consumer) Run(ctx, drainCtx context.Context) error {
 			continue
 		}
 		generation.Start(func(genCtx context.Context) {
-			c.runGeneration(ctx, drainCtx, genCtx, generation, dialer, telemetry)
+			c.runGeneration(ctx, drainCtx, genCtx, generation, dialer, processor)
 		})
 	}
 	return nil
 }
 
-func (c *Consumer) runGeneration(ctx, drainCtx, genCtx context.Context, generation *kafkago.Generation, dialer *kafkago.Dialer, telemetry *consumeTelemetry) {
+func (c *Consumer) runGeneration(ctx, drainCtx, genCtx context.Context, generation *kafkago.Generation, dialer *kafkago.Dialer, processor *commandProcessor) {
 	if genCtx.Err() != nil || ctx.Err() != nil {
 		return
 	}
@@ -89,7 +101,7 @@ func (c *Consumer) runGeneration(ctx, drainCtx, genCtx context.Context, generati
 	var workers sync.WaitGroup
 	for _, assignment := range assignments {
 		workers.Go(func() {
-			if err := c.runPartition(fetchCtx, drainCtx, generation, assignment, dialer, telemetry); err != nil {
+			if err := c.runPartition(fetchCtx, drainCtx, generation, assignment, dialer, processor); err != nil {
 				c.logger.WarnContext(drainCtx, "consumer partition interrupted", "topic", c.topic, "partition", assignment.ID, "error", err)
 				stop()
 			}
@@ -98,7 +110,7 @@ func (c *Consumer) runGeneration(ctx, drainCtx, genCtx context.Context, generati
 	workers.Wait()
 }
 
-func (c *Consumer) runPartition(ctx, drainCtx context.Context, generation *kafkago.Generation, assignment kafkago.PartitionAssignment, dialer *kafkago.Dialer, telemetry *consumeTelemetry) error {
+func (c *Consumer) runPartition(ctx, drainCtx context.Context, generation *kafkago.Generation, assignment kafkago.PartitionAssignment, dialer *kafkago.Dialer, processor *commandProcessor) error {
 	reader := kafkago.NewReader(kafkago.ReaderConfig{
 		Brokers: c.brokers, Topic: c.topic, Partition: assignment.ID, Dialer: dialer,
 		QueueCapacity: 1, MaxWait: c.timeout, ReadBatchTimeout: c.timeout, ReadLagInterval: -1,
@@ -116,7 +128,7 @@ func (c *Consumer) runPartition(ctx, drainCtx context.Context, generation *kafka
 		if err != nil {
 			return fmt.Errorf("fetch command: %w", err)
 		}
-		if err := c.handleMessage(drainCtx, msg, telemetry); err != nil {
+		if err := processor.handleMessage(drainCtx, msg); err != nil {
 			<-ctx.Done()
 			return nil
 		}

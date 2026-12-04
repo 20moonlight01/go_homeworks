@@ -251,9 +251,11 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		cfg.BrokerBrokers,
 		cfg.ConsumerGroup,
 		cfg.TripCommandsTopic,
+		cfg.TripCommandsDLQTopic,
 		cfg.BrokerRequestTimeout,
 		tripcommands.NewHandler(createUC),
-		logger)
+		logger,
+	)
 	consumerCtx, consumerCancel := context.WithCancel(appCtx)
 	drainCtx, consumerDrainCancel := context.WithCancel(appCtx)
 	c.consumerCancel = consumerCancel

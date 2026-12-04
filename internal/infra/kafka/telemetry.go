@@ -17,15 +17,27 @@ const (
 	destinationAttribute = "messaging.destination.name"
 )
 
+type brokerPublishTelemetry struct {
+	duration metric.Float64Histogram
+	tracer   trace.Tracer
+}
+
 type publishTelemetry struct {
-	duration   metric.Float64Histogram
+	*brokerPublishTelemetry
 	published  metric.Int64Counter
-	tracer     trace.Tracer
 	propagator propagation.TextMapPropagator
 }
 
-func newPublishTelemetry(meter metric.Meter, tracer trace.Tracer, propagator propagation.TextMapPropagator) (*publishTelemetry, error) {
+func newBrokerPublishTelemetry(meter metric.Meter, tracer trace.Tracer) (*brokerPublishTelemetry, error) {
 	duration, err := meter.Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
+	if err != nil {
+		return nil, err
+	}
+	return &brokerPublishTelemetry{duration: duration, tracer: tracer}, nil
+}
+
+func newPublishTelemetry(meter metric.Meter, tracer trace.Tracer, propagator propagation.TextMapPropagator) (*publishTelemetry, error) {
+	brokerTelemetry, err := newBrokerPublishTelemetry(meter, tracer)
 	if err != nil {
 		return nil, err
 	}
@@ -33,15 +45,10 @@ func newPublishTelemetry(meter metric.Meter, tracer trace.Tracer, propagator pro
 	if err != nil {
 		return nil, err
 	}
-	return &publishTelemetry{
-		duration:   duration,
-		published:  published,
-		tracer:     tracer,
-		propagator: propagator,
-	}, nil
+	return &publishTelemetry{brokerPublishTelemetry: brokerTelemetry, published: published, propagator: propagator}, nil
 }
 
-func (t *publishTelemetry) start(ctx context.Context, topic string) (context.Context, trace.Span) {
+func (t *brokerPublishTelemetry) start(ctx context.Context, topic string) (context.Context, trace.Span) {
 	return t.tracer.Start(ctx, topic+" publish",
 		trace.WithSpanKind(trace.SpanKindProducer),
 		trace.WithAttributes(attribute.String("messaging.system", "kafka"), attribute.String(destinationAttribute, topic)),
@@ -56,13 +63,19 @@ func (t *publishTelemetry) inject(ctx context.Context, msg *kafkago.Message) {
 	}
 }
 
-func (t *publishTelemetry) record(ctx context.Context, span trace.Span, topic string, startedAt time.Time, err error) {
-	result := "ok"
+func (t *brokerPublishTelemetry) record(ctx context.Context, span trace.Span, topic string, startedAt time.Time, err error) {
 	if err != nil {
-		result = "error"
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "publish failed")
 	}
 	t.duration.Record(ctx, time.Since(startedAt).Seconds(), metric.WithAttributes(attribute.String(destinationAttribute, topic)))
+}
+
+func (t *publishTelemetry) record(ctx context.Context, span trace.Span, topic string, startedAt time.Time, err error) {
+	t.brokerPublishTelemetry.record(ctx, span, topic, startedAt, err)
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
 	t.published.Add(ctx, 1, metric.WithAttributes(attribute.String("event_type", tripCompletedType), attribute.String("result", result)))
 }
