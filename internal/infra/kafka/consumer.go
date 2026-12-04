@@ -51,10 +51,10 @@ func (c *Consumer) Run(ctx, drainCtx context.Context) error {
 			c.logger.WarnContext(drainCtx, "close DLQ writer failed", "error", err)
 		}
 	}()
-	dlq := &deadLetterPublisher{topic: c.dlqTopic, publisher: messagePublisher{
+	dlq := &deadLetterPublisher{topic: c.dlqTopic, logger: c.logger, publisher: messagePublisher{
 		writer: dlqWriter, timeout: c.timeout, metrics: metrics, tracing: tracing,
 	}}
-	processor := &commandProcessor{handler: c.handler, logger: c.logger, metrics: metrics, tracing: tracing, dlq: dlq}
+	processor := &commandProcessor{handler: c.handler, metrics: metrics, tracing: tracing, dlq: dlq}
 
 	dialer := &kafkago.Dialer{Timeout: c.timeout}
 	group, err := kafkago.NewConsumerGroup(kafkago.ConsumerGroupConfig{
@@ -133,9 +133,11 @@ func (c *Consumer) runPartition(ctx, drainCtx context.Context, generation *kafka
 		if err != nil {
 			return fmt.Errorf("fetch command: %w", err)
 		}
-		if err := processor.processCommand(drainCtx, msg); err != nil {
-			<-ctx.Done()
-			return nil
+		if err := processor.processCommand(drainCtx, ctx, msg); err != nil {
+			if ctx.Err() != nil || drainCtx.Err() != nil {
+				return nil
+			}
+			return err
 		}
 		if drainCtx.Err() != nil {
 			return nil

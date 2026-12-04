@@ -45,7 +45,7 @@ func coordinates(latitude, longitude float64) *tripv1.Coordinates {
 }
 
 func timestamp(t *time.Time) *timestamppb.Timestamp {
-	if t == nil || t.IsZero() {
+	if t == nil {
 		return nil
 	}
 	return timestamppb.New(*t)

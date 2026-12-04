@@ -2,7 +2,6 @@ package kafka
 
 import (
 	"context"
-	"log/slog"
 
 	kafkago "github.com/segmentio/kafka-go"
 
@@ -11,13 +10,12 @@ import (
 
 type commandProcessor struct {
 	handler commandHandler
-	logger  *slog.Logger
 	metrics *telemetry.KafkaMetrics
 	tracing kafkaTracing
 	dlq     *deadLetterPublisher
 }
 
-func (p *commandProcessor) processCommand(ctx context.Context, msg kafkago.Message) error {
+func (p *commandProcessor) processCommand(ctx, fetchCtx context.Context, msg kafkago.Message) error {
 	ctx, span := p.tracing.startCommandProcessingSpan(ctx, msg)
 	defer span.End()
 
@@ -27,12 +25,9 @@ func (p *commandProcessor) processCommand(ctx context.Context, msg kafkago.Messa
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		logger := p.logger.With("topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "dlq_topic", p.dlq.topic)
-		if publishErr := p.dlq.publishDeadLetter(ctx, msg, err); publishErr != nil {
-			logger.ErrorContext(ctx, "send trip command to DLQ failed; offset not committed", "error", err, "dlq_error", publishErr)
+		if publishErr := p.dlq.publishDeadLetter(ctx, fetchCtx, msg, err); publishErr != nil {
 			return publishErr
 		}
-		logger.ErrorContext(ctx, "trip command sent to DLQ", "error", err)
 		p.metrics.CountCommandResult(ctx, telemetry.CommandDeadLettered)
 		return nil
 	}

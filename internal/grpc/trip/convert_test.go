@@ -15,9 +15,12 @@ import (
 func TestToProto(t *testing.T) {
 	require.Nil(t, trip.ToProto(nil))
 	empty := trip.ToProto(&domain.Trip{FinishedAt: new(time.Time), LastPositionAt: new(time.Time)})
-	require.Nil(t, empty.StartedAt)
-	require.Nil(t, empty.FinishedAt)
-	require.Nil(t, empty.LastPositionAt)
+	require.NotNil(t, empty.StartedAt)
+	require.True(t, empty.StartedAt.AsTime().IsZero())
+	require.NotNil(t, empty.FinishedAt)
+	require.True(t, empty.FinishedAt.AsTime().IsZero())
+	require.NotNil(t, empty.LastPositionAt)
+	require.True(t, empty.LastPositionAt.AsTime().IsZero())
 	require.Equal(t, tripv1.TripStatus_TRIP_STATUS_UNSPECIFIED, empty.Status)
 	active := trip.ToProto(&domain.Trip{Status: domain.StatusActive})
 	require.Equal(t, tripv1.TripStatus_TRIP_STATUS_ACTIVE, active.Status)
@@ -50,7 +53,9 @@ func TestToProto(t *testing.T) {
 
 func TestPositionToProto(t *testing.T) {
 	require.Nil(t, trip.PositionToProto(nil))
-	require.Nil(t, trip.PositionToProto(&domain.Position{}).RecordedAt)
+	zeroRecordedAt := trip.PositionToProto(&domain.Position{}).RecordedAt
+	require.NotNil(t, zeroRecordedAt)
+	require.True(t, zeroRecordedAt.AsTime().IsZero())
 
 	at := time.Unix(0, 0).UTC()
 	position := &domain.Position{Id: 42, TripId: uuid.New(), Latitude: 55, RecordedAt: at}
