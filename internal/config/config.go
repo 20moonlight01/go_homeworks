@@ -59,7 +59,7 @@ func Load() (*Config, error) {
 
 	cfg.LogLevel = "info"
 	if v := os.Getenv("LOG_LEVEL"); v != "" {
-		cfg.LogLevel = v
+		cfg.LogLevel = strings.TrimSpace(v)
 	}
 
 	var err error

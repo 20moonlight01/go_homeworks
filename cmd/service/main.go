@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
 	"github.com/20moonlight01/go_homeworks/internal/container"
+	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
 func main() {
@@ -22,7 +23,7 @@ func main() {
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Printf("config load failed: %v", err)
+		telemetry.NewLogger(slog.LevelError).Error("config load failed", "error", err)
 		return err
 	}
 
@@ -34,7 +35,7 @@ func run() error {
 
 	c, err := container.New(ctx, reqCtx, cfg)
 	if err != nil {
-		log.Printf("container init failed: %v", err)
+		telemetry.NewLogger(slog.LevelError).Error("container init failed", "error", err)
 		return err
 	}
 

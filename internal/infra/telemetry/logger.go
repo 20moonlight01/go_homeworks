@@ -23,15 +23,12 @@ func (h *traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 }
 
 func (h *traceHandler) Handle(ctx context.Context, r slog.Record) error {
-	span := trace.SpanFromContext(ctx)
-
-	if span.SpanContext().IsValid() {
-		r = r.Clone()
-		r.AddAttrs(
-			slog.String("trace_id", span.SpanContext().TraceID().String()),
-			slog.String("span_id", span.SpanContext().SpanID().String()),
-		)
+	sc := trace.SpanContextFromContext(ctx)
+	var traceID, spanID string
+	if sc.IsValid() {
+		traceID, spanID = sc.TraceID().String(), sc.SpanID().String()
 	}
-
+	r = r.Clone()
+	r.AddAttrs(slog.String("trace_id", traceID), slog.String("span_id", spanID))
 	return h.Handler.Handle(ctx, r)
 }

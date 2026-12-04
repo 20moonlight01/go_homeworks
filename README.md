@@ -30,7 +30,7 @@ make run
 
 ### Другие команды `make`
 
-- `make generate`: кодогенерация из OpenAPI (в `internal/generated/api.gen.go`)
+- `make generate`: кодогенерация из OpenAPI (в `internal/generated/api.gen.go`) и обновление моков через `go generate`
 - `make migrate-down`: откатить последнюю миграцию
 - `make migrate-status`: статус миграций
 - `make test`: запустить unit-тесты с -race и выводом покрытия
@@ -47,8 +47,8 @@ make run
 | `DATABASE_MIN_CONNS` | минимальный размер пула |
 | `DATABASE_MAX_CONN_LIFETIME` | время жизни соединения |
 | `DATABASE_CONNECT_TIMEOUT` | таймаут установки соединения |
-| `DATABASE_QUERY_TIMEOUT` | таймаут одного запроса к БД |
-| `SHUTDOWN_TIMEOUT` | таймаут для graceful shutdown |
+| `DATABASE_QUERY_TIMEOUT` | таймаут обращения к БД, в том числе `/ready`, открытия, коммита и отката транзакции |
+| `SHUTDOWN_TIMEOUT` | общий бюджет HTTP-остановки, завершения телеметрии и закрытия пула БД |
 
 Опциональные:
 
@@ -66,7 +66,7 @@ make run
 |---|---|
 | `OTEL_SERVICE_NAME` | имя сервиса в телеметрии (атрибут `service.name`) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес OTel Collector для экспорта по OTLP |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | протокол экспорта |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | в локальном окружении установлен `http/protobuf`, который использует сервис |
 | `OTEL_TRACES_SAMPLER` | стратегия сэмплирования трейсов |
 | `OTEL_RESOURCE_ATTRIBUTES` | дополнительные атрибуты ресурса |
 
@@ -267,7 +267,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS trips_stale_check_idx
 
 - Для входящего `Tracing` я отказалась от использования `otelhttp` (он используется для исходящих запросов в Push Service), т.к. его неудобно применять, если требуются шаблонные маршруты и кастомное отображение ошибок в спанах (бизнес-ошибки я также отмечаю в корневом спане). Используется `statusRecorder` с начальным статусом 0 (чтобы перехватывать 4xx и 5xx ошибки).
 
-- Если коллектор недоступен, сервис продолжает работать, а ошибки экспорта логируются.
+- Если коллектор недоступен, сервис продолжает работать, а ошибки экспорта логируются в JSON.
+- `http.route` в метриках — шаблон chi, для неизвестных путей используется `unknown`. `tripgo.trips.active` читается из БД при сборе метрик.
 
 ## Принятые решения (ЛР 1)
 

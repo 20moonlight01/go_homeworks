@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -18,6 +19,7 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 			r = r.WithContext(ctx)
 
 			bw := newBufferedResponseWriter()
+			start := time.Now()
 
 			defer func() {
 				if p := recover(); p != nil {
@@ -30,10 +32,10 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 						logCtx = trace.ContextWithSpan(logCtx, holder.span)
 					}
 
-					logger.ErrorContext(logCtx, "PANIC recovered",
-						"panic", p,
-						"stack", string(debug.Stack()),
+					attrs := append(requestLogAttrs(r, http.StatusInternalServerError, start),
+						"panic", p, "stack", string(debug.Stack()),
 					)
+					logger.ErrorContext(logCtx, "PANIC recovered", attrs...)
 					domainerror.Write(w, r.WithContext(logCtx), fmt.Errorf("panic: %v", p))
 				}
 			}()

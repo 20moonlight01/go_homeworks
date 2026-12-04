@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
@@ -52,16 +53,16 @@ type Container struct {
 }
 
 func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
-	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName)
-	if err != nil {
-		return nil, fmt.Errorf("init telemetry: %w", err)
-	}
-
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		lvl = slog.LevelInfo
 	}
 	logger := telemetry.NewLogger(lvl)
+
+	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init telemetry: %w", err)
+	}
 
 	pool, err := postgres.NewPool(ctx, cfg)
 	if err != nil {
@@ -69,7 +70,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("connection to db failed: %w", err)
 	}
 
-	txManager := transaction.NewManager(pool)
+	txManager := transaction.NewManager(pool, cfg.DBQueryTimeout)
 
 	tripRepo := trip.NewRepository(pool, cfg.DBQueryTimeout)
 
@@ -93,13 +94,13 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	hFinish := httpFinish.NewHandler(finishUC)
 	hSavePosition := httpCreatePosition.NewHandler(savePositionUC)
 	hListPositions := httpListPosition.NewHandler(listPositionsUC)
-	hService := httpService.NewHandler(pool)
+	hService := httpService.NewHandler(pool, cfg.DBQueryTimeout)
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recover(logger))
 	r.Use(middleware.Tracing)
 	r.Use(middleware.Logging(logger))
-	r.Use(middleware.Metrics)
+	r.Use(middleware.Metrics(otel.Meter("tripgo-http")))
 
 	apiHandler := &api.ServerInterfaceWrapper{
 		Handler: &apiAdapter{
