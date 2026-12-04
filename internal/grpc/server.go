@@ -15,13 +15,13 @@ import (
 )
 
 func NewServer(logger *slog.Logger, tripService tripv1.TripServiceServer) (*grpc.Server, error) {
-	metrics, err := middleware.Metrics(otel.Meter("tripgo-grpc"))
+	metrics, err := middleware.UnaryServerMetrics(otel.Meter("tripgo-grpc"))
 	if err != nil {
 		return nil, fmt.Errorf("init grpc metrics: %w", err)
 	}
 	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(
 		middleware.Recover(logger),
-		middleware.Tracing(otel.Tracer("tripgo-grpc"), otel.GetTextMapPropagator()),
+		middleware.UnaryServerTracing(otel.Tracer("tripgo-grpc"), otel.GetTextMapPropagator()),
 		middleware.Logging(logger),
 		metrics,
 	))

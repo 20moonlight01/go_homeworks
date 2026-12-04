@@ -19,15 +19,15 @@ type Gateway struct {
 }
 
 func NewGateway(addr string, timeout time.Duration) (*Gateway, error) {
-	telemetry, err := clientTelemetry()
+	metrics, err := newPushMetricsInterceptor()
 	if err != nil {
-		return nil, fmt.Errorf("init push telemetry: %w", err)
+		return nil, fmt.Errorf("init push gRPC metrics: %w", err)
 	}
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDisableServiceConfig(),
 		grpc.WithDisableRetry(),
-		grpc.WithUnaryInterceptor(telemetry),
+		grpc.WithChainUnaryInterceptor(newPushTracingInterceptor(), metrics),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create push grpc client: %w", err)

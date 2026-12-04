@@ -9,6 +9,9 @@ import (
 	"time"
 
 	kafkago "github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel"
+
+	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
 type commandHandler interface {
@@ -30,26 +33,28 @@ func NewConsumer(brokers []string, group, topic, dlqTopic string, timeout time.D
 }
 
 func (c *Consumer) Run(ctx, drainCtx context.Context) error {
-	telemetry, err := newConsumeTelemetry()
+	meter := otel.Meter(telemetryScope)
+	metrics, err := telemetry.NewKafkaMetrics(meter)
 	if err != nil {
-		return fmt.Errorf("init consumer telemetry: %w", err)
+		return fmt.Errorf("init Kafka command metrics: %w", err)
 	}
-	closeLag, err := c.registerLag()
+	closeLag, err := c.registerConsumerLag(meter)
 	if err != nil {
 		return fmt.Errorf("register consumer lag: %w", err)
 	}
 	defer closeLag()
 
-	dlq, err := newDeadLetterPublisher(c.brokers, c.dlqTopic, c.timeout)
-	if err != nil {
-		return fmt.Errorf("init DLQ publisher: %w", err)
-	}
+	tracing := newKafkaTracing()
+	dlqWriter := newBrokerWriter(c.brokers, c.timeout)
 	defer func() {
-		if err := dlq.writer.Close(); err != nil {
+		if err := dlqWriter.Close(); err != nil {
 			c.logger.WarnContext(drainCtx, "close DLQ writer failed", "error", err)
 		}
 	}()
-	processor := &commandProcessor{handler: c.handler, logger: c.logger, telemetry: telemetry, dlq: dlq}
+	dlq := &deadLetterPublisher{topic: c.dlqTopic, publisher: messagePublisher{
+		writer: dlqWriter, timeout: c.timeout, metrics: metrics, tracing: tracing,
+	}}
+	processor := &commandProcessor{handler: c.handler, logger: c.logger, metrics: metrics, tracing: tracing, dlq: dlq}
 
 	dialer := &kafkago.Dialer{Timeout: c.timeout}
 	group, err := kafkago.NewConsumerGroup(kafkago.ConsumerGroupConfig{
@@ -128,7 +133,7 @@ func (c *Consumer) runPartition(ctx, drainCtx context.Context, generation *kafka
 		if err != nil {
 			return fmt.Errorf("fetch command: %w", err)
 		}
-		if err := processor.handleMessage(drainCtx, msg); err != nil {
+		if err := processor.processCommand(drainCtx, msg); err != nil {
 			<-ctx.Done()
 			return nil
 		}

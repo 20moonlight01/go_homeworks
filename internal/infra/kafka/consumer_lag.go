@@ -4,26 +4,19 @@ import (
 	"context"
 
 	kafkago "github.com/segmentio/kafka-go"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
-func (c *Consumer) registerLag() (func(), error) {
+func (c *Consumer) registerConsumerLag(meter metric.Meter) (func(), error) {
 	transport := &kafkago.Transport{DialTimeout: c.timeout}
 	client := &kafkago.Client{Addr: kafkago.TCP(c.brokers...), Transport: transport}
-	meter := otel.Meter(telemetryScope)
-	gauge, err := meter.Int64ObservableGauge("tripgo.consumer.lag")
-	if err != nil {
-		return nil, err
-	}
-	registration, err := meter.RegisterCallback(func(ctx context.Context, observer metric.Observer) error {
+	registration, err := telemetry.RegisterConsumerLagGauge(meter, func(ctx context.Context) (int64, bool) {
 		ctx, cancel := context.WithTimeout(ctx, c.timeout)
 		defer cancel()
-		if lag, ok := groupLag(ctx, client, c.group, c.topic); ok {
-			observer.ObserveInt64(gauge, lag)
-		}
-		return nil
-	}, gauge)
+		return fetchConsumerGroupLag(ctx, client, c.group, c.topic)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +26,7 @@ func (c *Consumer) registerLag() (func(), error) {
 	}, nil
 }
 
-func groupLag(ctx context.Context, client *kafkago.Client, group, topic string) (int64, bool) {
+func fetchConsumerGroupLag(ctx context.Context, client *kafkago.Client, group, topic string) (int64, bool) {
 	meta, err := client.Metadata(ctx, &kafkago.MetadataRequest{Topics: []string{topic}})
 	if err != nil || len(meta.Topics) != 1 || meta.Topics[0].Error != nil || len(meta.Topics[0].Partitions) == 0 {
 		return 0, false
@@ -58,10 +51,10 @@ func groupLag(ctx context.Context, client *kafkago.Client, group, topic string) 
 	if err != nil || len(ends.Topics[topic]) != len(partitions) {
 		return 0, false
 	}
-	return collectLag(starts.Topics[topic], ends.Topics[topic], commits.Topics[topic])
+	return calculateConsumerLag(starts.Topics[topic], ends.Topics[topic], commits.Topics[topic])
 }
 
-func collectLag(starts, ends []kafkago.PartitionOffsets, commits []kafkago.OffsetFetchPartition) (int64, bool) {
+func calculateConsumerLag(starts, ends []kafkago.PartitionOffsets, commits []kafkago.OffsetFetchPartition) (int64, bool) {
 	first := make(map[int]int64, len(starts))
 	for _, part := range starts {
 		if part.Error != nil || part.FirstOffset < 0 {

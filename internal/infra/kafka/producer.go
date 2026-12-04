@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"github.com/20moonlight01/go_homeworks/internal/domain/trip"
+	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
 type messageWriter interface {
@@ -19,33 +20,27 @@ type messageWriter interface {
 }
 
 type Producer struct {
-	writer    messageWriter
 	topic     string
-	timeout   time.Duration
-	telemetry *publishTelemetry
+	publisher messagePublisher
 }
 
 func NewProducer(brokers []string, topic string, timeout time.Duration) (*Producer, error) {
-	telemetry, err := newPublishTelemetry(otel.Meter(telemetryScope), otel.Tracer(telemetryScope), otel.GetTextMapPropagator())
+	metrics, err := telemetry.NewKafkaMetrics(otel.Meter(telemetryScope))
 	if err != nil {
 		return nil, err
 	}
-	return &Producer{writer: newBrokerWriter(brokers, timeout), topic: topic, timeout: timeout, telemetry: telemetry}, nil
+	return &Producer{topic: topic, publisher: messagePublisher{
+		writer: newBrokerWriter(brokers, timeout), timeout: timeout, metrics: metrics,
+		tracing: newKafkaTracing(), propagatePublishSpan: true,
+	}}, nil
 }
 
 func (p *Producer) PublishTripCompleted(ctx context.Context, t *trip.Trip) error {
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-
-	ctx, span := p.telemetry.start(ctx, p.topic)
-	defer span.End()
-	start := time.Now()
 	msg, err := tripCompletedMessage(p.topic, t)
 	if err == nil {
-		p.telemetry.inject(ctx, &msg)
-		err = p.writer.WriteMessages(ctx, msg)
+		err = p.publisher.publishMessage(ctx, msg)
 	}
-	p.telemetry.record(ctx, span, p.topic, start, err)
+	p.publisher.metrics.CountEventPublishResult(ctx, tripCompletedType, err)
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", tripCompletedType, err)
 	}
@@ -53,7 +48,7 @@ func (p *Producer) PublishTripCompleted(ctx context.Context, t *trip.Trip) error
 }
 
 func (p *Producer) Close() error {
-	return p.writer.Close()
+	return p.publisher.writer.Close()
 }
 
 type brokerWriter struct {

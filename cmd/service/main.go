@@ -27,7 +27,7 @@ func main() {
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		telemetry.NewLogger(slog.LevelError).Error("config load failed", "error", err)
+		telemetry.NewLogger("", slog.LevelError).Error("config load failed", "error", err)
 		return err
 	}
 
@@ -38,7 +38,7 @@ func run() error {
 	grpcListener, err := listenConfig.Listen(ctx, "tcp", cfg.GRPCAddr)
 	if err != nil {
 		err = fmt.Errorf("listen grpc on %s: %w", cfg.GRPCAddr, err)
-		telemetry.NewLogger(slog.LevelError).Error("grpc listener failed", "error", err)
+		telemetry.NewLogger(cfg.OTELServiceName, slog.LevelError).Error("grpc listener failed", "error", err)
 		return err
 	}
 	defer func() { _ = grpcListener.Close() }()
@@ -48,7 +48,7 @@ func run() error {
 
 	c, err := container.New(ctx, reqCtx, cfg)
 	if err != nil {
-		telemetry.NewLogger(slog.LevelError).Error("container init failed", "error", err)
+		telemetry.NewLogger(cfg.OTELServiceName, slog.LevelError).Error("container init failed", "error", err)
 		return err
 	}
 

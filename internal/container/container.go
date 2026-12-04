@@ -72,9 +72,9 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	if err := lvl.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		lvl = slog.LevelInfo
 	}
-	logger := telemetry.NewLogger(lvl)
+	logger := telemetry.NewLogger(cfg.OTELServiceName, lvl)
 
-	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName, logger)
+	shutdownTelemetry, err := telemetry.InitOTLP(ctx, cfg.OTELServiceName, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init telemetry: %w", err)
 	}
