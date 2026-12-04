@@ -33,7 +33,7 @@ type Config struct {
 	PositionStaleAfter    time.Duration
 	PositionWorkers       int32
 	PositionQueueSize     int32
-	PushHTTPURL           string
+	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
 }
 
@@ -43,7 +43,7 @@ func Load() (*Config, error) {
 		GRPCAddr:        os.Getenv("GRPC_ADDR"),
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		OTELServiceName: os.Getenv("OTEL_SERVICE_NAME"),
-		PushHTTPURL:     os.Getenv("PUSH_HTTP_URL"),
+		PushGRPCAddr:    os.Getenv("PUSH_GRPC_ADDR"),
 	}
 
 	if cfg.HTTPAddr == "" {
@@ -58,8 +58,8 @@ func Load() (*Config, error) {
 	if cfg.OTELServiceName == "" {
 		return nil, errors.New("OTEL_SERVICE_NAME is required")
 	}
-	if cfg.PushHTTPURL == "" {
-		return nil, errors.New("PUSH_HTTP_URL is required")
+	if cfg.PushGRPCAddr == "" {
+		return nil, errors.New("PUSH_GRPC_ADDR is required")
 	}
 
 	cfg.LogLevel = "info"

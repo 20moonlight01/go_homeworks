@@ -161,7 +161,13 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}
 
 	queue := make(chan model.StaleTrip, cfg.PositionQueueSize)
-	pushGateway := push.NewGateway(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout)
+	if err != nil {
+		grpcServer.Stop()
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init push gateway: %w", err)
+	}
 
 	scanner := positions.NewScanner(
 		tripRepo,
@@ -199,8 +205,8 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		workerPool.ActiveWorkers,
 	)
 	if err != nil {
-		pushGateway.Close()
-		grpcServer.GracefulStop()
+		_ = pushGateway.Close()
+		grpcServer.Stop()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init worker metrics: %w", err)
@@ -233,7 +239,9 @@ func (c *Container) Close(ctx context.Context) error {
 	done := make(chan error, 1)
 	go func() {
 		c.workerWG.Wait()
-		c.pushGateway.Close()
+		if err := c.pushGateway.Close(); err != nil {
+			c.Logger.WarnContext(ctx, "close push client failed", "error", err)
+		}
 		err := c.shutdownTelemetry(ctx)
 		c.Pool.Close()
 		done <- err

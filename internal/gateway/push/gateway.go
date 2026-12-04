@@ -1,85 +1,56 @@
 package push
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	pushv1 "github.com/20moonlight01/go_homeworks/internal/generated/push/v1"
 )
 
 type Gateway struct {
-	client    *http.Client
-	transport *http.Transport
-	baseURL   string
+	conn    *grpc.ClientConn
+	client  pushv1.PushServiceClient
+	timeout time.Duration
 }
 
-func NewGateway(baseURL string, timeout time.Duration) *Gateway {
-	transport := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 10,
-		IdleConnTimeout:     90 * time.Second,
+func NewGateway(addr string, timeout time.Duration) (*Gateway, error) {
+	telemetry, err := clientTelemetry()
+	if err != nil {
+		return nil, fmt.Errorf("init push telemetry: %w", err)
 	}
-	return &Gateway{
-		client: &http.Client{
-			Timeout:   timeout,
-			Transport: otelhttp.NewTransport(transport),
-		},
-		transport: transport,
-		baseURL:   baseURL,
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDisableServiceConfig(),
+		grpc.WithDisableRetry(),
+		grpc.WithUnaryInterceptor(telemetry),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create push grpc client: %w", err)
 	}
-}
-
-type pushRequest struct {
-	RequestId   string            `json:"request_id"`
-	RecipientId string            `json:"recipient_id"`
-	Kind        string            `json:"kind"`
-	Data        map[string]string `json:"data"`
+	return &Gateway{conn: conn, client: pushv1.NewPushServiceClient(conn), timeout: timeout}, nil
 }
 
 func (g *Gateway) RequestPosition(ctx context.Context, tripId, driverId uuid.UUID) error {
-	body := pushRequest{
-		RequestId:   uuid.New().String(),
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+
+	_, err := g.client.SendPush(ctx, &pushv1.SendPushRequest{
+		RequestId:   uuid.NewString(),
 		RecipientId: driverId.String(),
-		Kind:        "REQUEST_POSITION",
+		Kind:        pushv1.PushKind_PUSH_KIND_REQUEST_POSITION,
 		Data:        map[string]string{"trip_id": tripId.String()},
-	}
-
-	payload, err := json.Marshal(body)
+	})
 	if err != nil {
-		return fmt.Errorf("marshal push request: %w", err)
+		return fmt.Errorf("request position from push service: %w", err)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.baseURL+"/api/v1/push", bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("create push request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := g.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("push request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	switch {
-	case resp.StatusCode == http.StatusAccepted:
-		return nil
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("push rate limited: retry-after=%s", resp.Header.Get("Retry-After"))
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		return fmt.Errorf("push client error: status=%d", resp.StatusCode)
-	case resp.StatusCode >= 500:
-		return fmt.Errorf("push server error: status=%d", resp.StatusCode)
-	default:
-		return fmt.Errorf("push unexpected status: %d", resp.StatusCode)
-	}
+	return nil
 }
 
-func (g *Gateway) Close() {
-	g.transport.CloseIdleConnections()
+func (g *Gateway) Close() error {
+	return g.conn.Close()
 }
