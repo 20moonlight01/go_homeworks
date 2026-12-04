@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -23,7 +24,8 @@ func TestHandler_GetTrip(t *testing.T) {
 		defer ctrl.Finish()
 
 		mockUC := NewMockgetUsecase(ctrl)
-		expectedTrip := &trip.Trip{Id: tripID, Status: trip.StatusActive}
+		lastPositionAt := time.Date(2026, 8, 24, 12, 0, 5, 0, time.UTC)
+		expectedTrip := &trip.Trip{Id: tripID, Status: trip.StatusActive, LastPositionAt: &lastPositionAt}
 		mockUC.EXPECT().Execute(gomock.Any(), tripID).Return(expectedTrip, nil)
 
 		h := get.NewHandler(mockUC)
@@ -36,6 +38,7 @@ func TestHandler_GetTrip(t *testing.T) {
 		var resp api.Trip
 		_ = json.NewDecoder(rec.Body).Decode(&resp)
 		assert.Equal(t, tripID.String(), resp.Id.String())
+		assert.Equal(t, &lastPositionAt, resp.LastPositionAt)
 	})
 
 	t.Run("not found", func(t *testing.T) {

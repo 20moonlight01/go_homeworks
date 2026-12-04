@@ -58,8 +58,15 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	shutdownErr := c.Server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
+	var httpShutdownErr error
+	if serverErr == nil {
+		httpShutdownErr = c.Server.Shutdown(shutdownCtx)
+		if httpShutdownErr != nil {
+			c.Logger.Error("shutdown error", "error", httpShutdownErr)
+			cancelRequests()
+			_ = c.Server.Close()
+		}
+	} else {
 		cancelRequests()
 		_ = c.Server.Close()
 	}
@@ -67,8 +74,6 @@ func run() error {
 	closeErr := c.Close(shutdownCtx)
 	if closeErr != nil {
 		c.Logger.Warn("shutdown deadline exceeded, forcing exit", "error", closeErr)
-	} else if shutdownErr != nil {
-		c.Logger.Error("HTTP shutdown failed", "error", shutdownErr)
 	}
-	return errors.Join(serverErr, shutdownErr, closeErr)
+	return errors.Join(serverErr, httpShutdownErr, closeErr)
 }

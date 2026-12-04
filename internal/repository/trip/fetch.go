@@ -25,7 +25,7 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Trip, e
 			"start_latitude", "start_longitude",
 			"end_latitude", "end_longitude",
 			"price", "status",
-			"started_at", "finished_at",
+			"started_at", "finished_at", "last_position_at",
 		).
 		From("trips").
 		Where(sq.Eq{"id": id}).
@@ -53,6 +53,7 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Trip, e
 			&status,
 			&trip.StartedAt,
 			&finishedAt,
+			&trip.LastPositionAt,
 		)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -80,7 +81,7 @@ func (r *Repository) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (*domai
 			"start_latitude", "start_longitude",
 			"end_latitude", "end_longitude",
 			"price", "status",
-			"started_at", "finished_at",
+			"started_at", "finished_at", "last_position_at",
 		).
 		From("trips").
 		Where(sq.Eq{"id": id}).
@@ -109,6 +110,7 @@ func (r *Repository) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (*domai
 			&status,
 			&trip.StartedAt,
 			&finishedAt,
+			&trip.LastPositionAt,
 		)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
