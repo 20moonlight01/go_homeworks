@@ -36,6 +36,15 @@ type Request struct {
 }
 
 func (u *Usecase) Execute(ctx context.Context, req Request) (*trip.Trip, error) {
+	return u.execute(ctx, req, nil)
+}
+
+func (u *Usecase) ExecuteCommand(ctx context.Context, commandID uuid.UUID, req Request) (bool, error) {
+	t, err := u.execute(ctx, req, &commandID)
+	return t != nil, err
+}
+
+func (u *Usecase) execute(ctx context.Context, req Request, commandID *uuid.UUID) (*trip.Trip, error) {
 	t, err := trip.NewTrip(
 		req.UserId,
 		req.DriverId,
@@ -49,10 +58,21 @@ func (u *Usecase) Execute(ctx context.Context, req Request) (*trip.Trip, error) 
 		return nil, err
 	}
 
+	duplicate := false
 	err = u.txm.Do(ctx, func(ctx context.Context) error {
+		if commandID != nil {
+			inserted, err := u.repo.InsertProcessedCommand(ctx, *commandID, t.Id)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				duplicate = true
+				return nil
+			}
+		}
 		return u.repo.Save(ctx, t)
 	})
-	if err != nil {
+	if err != nil || duplicate {
 		return nil, err
 	}
 

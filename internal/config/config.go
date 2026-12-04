@@ -39,16 +39,20 @@ type Config struct {
 	BrokerBrokers        []string
 	BrokerRequestTimeout time.Duration
 	TripEventsTopic      string
+	TripCommandsTopic    string
+	ConsumerGroup        string
 }
 
 func Load() (*Config, error) {
 	cfg := &Config{
-		HTTPAddr:        os.Getenv("HTTP_ADDR"),
-		GRPCAddr:        os.Getenv("GRPC_ADDR"),
-		DatabaseURL:     os.Getenv("DATABASE_URL"),
-		OTELServiceName: os.Getenv("OTEL_SERVICE_NAME"),
-		PushGRPCAddr:    os.Getenv("PUSH_GRPC_ADDR"),
-		TripEventsTopic: strings.TrimSpace(os.Getenv("TRIP_EVENTS_TOPIC")),
+		HTTPAddr:          os.Getenv("HTTP_ADDR"),
+		GRPCAddr:          os.Getenv("GRPC_ADDR"),
+		DatabaseURL:       os.Getenv("DATABASE_URL"),
+		OTELServiceName:   os.Getenv("OTEL_SERVICE_NAME"),
+		PushGRPCAddr:      os.Getenv("PUSH_GRPC_ADDR"),
+		TripEventsTopic:   strings.TrimSpace(os.Getenv("TRIP_EVENTS_TOPIC")),
+		TripCommandsTopic: strings.TrimSpace(os.Getenv("TRIP_COMMANDS_TOPIC")),
+		ConsumerGroup:     strings.TrimSpace(os.Getenv("CONSUMER_GROUP")),
 	}
 
 	if cfg.HTTPAddr == "" {
@@ -68,6 +72,12 @@ func Load() (*Config, error) {
 	}
 	if cfg.TripEventsTopic == "" {
 		return nil, errors.New("TRIP_EVENTS_TOPIC is required")
+	}
+	if cfg.TripCommandsTopic == "" {
+		return nil, errors.New("TRIP_COMMANDS_TOPIC is required")
+	}
+	if cfg.ConsumerGroup == "" {
+		return nil, errors.New("CONSUMER_GROUP is required")
 	}
 	for _, broker := range strings.Split(os.Getenv("BROKER_BROKERS"), ",") {
 		broker = strings.TrimSpace(broker)

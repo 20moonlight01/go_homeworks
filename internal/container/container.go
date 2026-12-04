@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
+	"github.com/20moonlight01/go_homeworks/internal/consumer/tripcommands"
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
 	"github.com/20moonlight01/go_homeworks/internal/gateway/push"
 	api "github.com/20moonlight01/go_homeworks/internal/generated"
@@ -57,6 +58,10 @@ type Container struct {
 	scannerCancel context.CancelFunc
 	workerCancel  context.CancelFunc
 	workerWG      sync.WaitGroup
+
+	consumerCancel      context.CancelFunc
+	consumerDrainCancel context.CancelFunc
+	consumerDone        chan struct{}
 
 	pushGateway   *push.Gateway
 	eventProducer *kafka.Producer
@@ -242,16 +247,38 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}()
 	workerPool.Run(workerCtx)
 
+	consumer := kafka.NewConsumer(
+		cfg.BrokerBrokers,
+		cfg.ConsumerGroup,
+		cfg.TripCommandsTopic,
+		cfg.BrokerRequestTimeout,
+		tripcommands.NewHandler(createUC),
+		logger)
+	consumerCtx, consumerCancel := context.WithCancel(appCtx)
+	drainCtx, consumerDrainCancel := context.WithCancel(appCtx)
+	c.consumerCancel = consumerCancel
+	c.consumerDrainCancel = consumerDrainCancel
+	c.consumerDone = make(chan struct{})
+	go func() {
+		defer close(c.consumerDone)
+		if err := consumer.Run(consumerCtx, drainCtx); err != nil {
+			logger.ErrorContext(drainCtx, "trip commands consumer failed", "error", err)
+		}
+	}()
+
 	return c, nil
 }
 
 func (c *Container) Close(ctx context.Context) error {
 	c.scannerCancel()
+	c.consumerCancel()
 	defer c.workerCancel()
+	defer c.consumerDrainCancel()
 
 	done := make(chan error, 1)
 	go func() {
 		c.workerWG.Wait()
+		<-c.consumerDone
 		if err := c.pushGateway.Close(); err != nil {
 			c.Logger.WarnContext(ctx, "close push client failed", "error", err)
 		}
