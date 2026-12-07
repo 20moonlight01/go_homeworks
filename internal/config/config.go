@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	HTTPAddr        string
+	GRPCAddr        string
 	LogLevel        string
 	ShutdownTimeout time.Duration
 
@@ -32,20 +33,31 @@ type Config struct {
 	PositionStaleAfter    time.Duration
 	PositionWorkers       int32
 	PositionQueueSize     int32
-	PushHTTPURL           string
+	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
+
+	BrokerBrokers        []string
+	BrokerRequestTimeout time.Duration
+	TripEventsTopic      string
+	TripCommandsTopic    string
+	TripCommandsDLQTopic string
+	ConsumerGroup        string
 }
 
 func Load() (*Config, error) {
 	cfg := &Config{
 		HTTPAddr:        os.Getenv("HTTP_ADDR"),
+		GRPCAddr:        os.Getenv("GRPC_ADDR"),
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		OTELServiceName: os.Getenv("OTEL_SERVICE_NAME"),
-		PushHTTPURL:     os.Getenv("PUSH_HTTP_URL"),
+		PushGRPCAddr:    os.Getenv("PUSH_GRPC_ADDR"),
 	}
 
 	if cfg.HTTPAddr == "" {
 		return nil, errors.New("HTTP_ADDR is required")
+	}
+	if cfg.GRPCAddr == "" {
+		return nil, errors.New("GRPC_ADDR is required")
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
@@ -53,8 +65,11 @@ func Load() (*Config, error) {
 	if cfg.OTELServiceName == "" {
 		return nil, errors.New("OTEL_SERVICE_NAME is required")
 	}
-	if cfg.PushHTTPURL == "" {
-		return nil, errors.New("PUSH_HTTP_URL is required")
+	if cfg.PushGRPCAddr == "" {
+		return nil, errors.New("PUSH_GRPC_ADDR is required")
+	}
+	if err := cfg.loadBroker(); err != nil {
+		return nil, err
 	}
 
 	cfg.LogLevel = "info"
@@ -121,6 +136,37 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func (cfg *Config) loadBroker() error {
+	cfg.TripEventsTopic = strings.TrimSpace(os.Getenv("TRIP_EVENTS_TOPIC"))
+	cfg.TripCommandsTopic = strings.TrimSpace(os.Getenv("TRIP_COMMANDS_TOPIC"))
+	cfg.TripCommandsDLQTopic = strings.TrimSpace(os.Getenv("TRIP_COMMANDS_DLQ_TOPIC"))
+	cfg.ConsumerGroup = strings.TrimSpace(os.Getenv("CONSUMER_GROUP"))
+
+	switch {
+	case cfg.TripEventsTopic == "":
+		return errors.New("TRIP_EVENTS_TOPIC is required")
+	case cfg.TripCommandsTopic == "":
+		return errors.New("TRIP_COMMANDS_TOPIC is required")
+	case cfg.TripCommandsDLQTopic == "":
+		return errors.New("TRIP_COMMANDS_DLQ_TOPIC is required")
+	case cfg.TripCommandsDLQTopic == cfg.TripCommandsTopic:
+		return errors.New("TRIP_COMMANDS_DLQ_TOPIC must differ from TRIP_COMMANDS_TOPIC")
+	case cfg.ConsumerGroup == "":
+		return errors.New("CONSUMER_GROUP is required")
+	}
+	for _, broker := range strings.Split(os.Getenv("BROKER_BROKERS"), ",") {
+		broker = strings.TrimSpace(broker)
+		if broker == "" {
+			return errors.New("BROKER_BROKERS must contain a comma-separated list of broker addresses")
+		}
+		cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
+	}
+
+	var err error
+	cfg.BrokerRequestTimeout, err = getDurationDefault("BROKER_REQUEST_TIMEOUT", 2*time.Second)
+	return err
 }
 
 func getDuration(key string) (time.Duration, error) {

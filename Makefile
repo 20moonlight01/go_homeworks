@@ -22,19 +22,26 @@ migrate-down:
 migrate-status:
 	go tool goose -dir ./migrations postgres $(DATABASE_URL) status
 
+generate: export PATH := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin):$(PATH)
 generate:
 	go tool oapi-codegen \
 		-generate types,chi-server \
 		-package api \
 		-o internal/generated/api.gen.go \
 		contracts/openapi/trip-service.openapi.yaml
+	protoc \
+		--go_out=internal/generated --go_opt=paths=source_relative \
+		--go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+		-I contracts/proto \
+		contracts/proto/trip/v1/trip_service.proto \
+		contracts/proto/push/v1/push.proto
 	go generate ./...
 
 test:
 	go test -race -cover ./...
 
 test-integration:
-	go test -tags=integration -race -v ./internal/repository/...
+	go test -tags=integration -race -v ./internal/repository/... ./internal/consumer/...
 
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest run

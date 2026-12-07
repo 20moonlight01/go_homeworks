@@ -20,6 +20,10 @@ type (
 		Do(ctx context.Context, fn func(ctx context.Context) error) error
 	}
 
+	tripCompletedPublisher interface {
+		PublishTripCompleted(ctx context.Context, t *domain.Trip) error
+	}
+
 	metrics interface {
 		IncTripsCompleted(ctx context.Context)
 	}

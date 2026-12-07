@@ -10,27 +10,22 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
-func Init(ctx context.Context, serviceName string, logger *slog.Logger) (func(context.Context) error, error) {
+func InitOTLP(ctx context.Context, serviceName string, logger *slog.Logger) (func(context.Context) error, error) {
+	res, err := newTelemetryResource(ctx, serviceName)
+	if err != nil {
+		return nil, fmt.Errorf("create telemetry resource: %w", err)
+	}
 	expTrace, err := otlptracehttp.New(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create trace exporter: %w", err)
 	}
-
-	res, err := resource.New(ctx,
-		resource.WithAttributes(
-			semconv.ServiceName(serviceName),
-			semconv.ServiceVersion("1.0.0"),
-		),
-		resource.WithFromEnv(),
-		resource.WithTelemetrySDK(),
-	)
+	expMetric, err := otlpmetrichttp.New(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create resource: %w", err)
+		_ = expTrace.Shutdown(ctx)
+		return nil, fmt.Errorf("create metric exporter: %w", err)
 	}
 
 	tp := sdktrace.NewTracerProvider(
@@ -41,11 +36,6 @@ func Init(ctx context.Context, serviceName string, logger *slog.Logger) (func(co
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{}, propagation.Baggage{},
 	))
-
-	expMetric, err := otlpmetrichttp.New(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("create metric exporter: %w", err)
-	}
 
 	mp := sdkmetric.NewMeterProvider(
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(expMetric)),

@@ -12,10 +12,13 @@ type traceHandler struct {
 	slog.Handler
 }
 
-func NewLogger(level slog.Level) *slog.Logger {
+func NewLogger(serviceName string, level slog.Level) *slog.Logger {
+	if serviceName == "" {
+		serviceName = "trip-service"
+	}
 	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
 
-	return slog.New(&traceHandler{h}).With("service", "trip-service")
+	return slog.New(&traceHandler{h}).With("service", serviceName)
 }
 
 func (h *traceHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

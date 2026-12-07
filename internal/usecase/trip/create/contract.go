@@ -5,12 +5,15 @@ package create
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/20moonlight01/go_homeworks/internal/domain/trip"
 )
 
 type (
 	tripRepository interface {
 		Save(ctx context.Context, t *trip.Trip) error
+		InsertProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
 	}
 
 	txManager interface {

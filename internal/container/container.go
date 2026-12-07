@@ -11,11 +11,19 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
+	"google.golang.org/grpc"
 
 	"github.com/20moonlight01/go_homeworks/internal/config"
+	"github.com/20moonlight01/go_homeworks/internal/consumer/tripcommands"
 	domain "github.com/20moonlight01/go_homeworks/internal/domain/trip"
 	"github.com/20moonlight01/go_homeworks/internal/gateway/push"
 	api "github.com/20moonlight01/go_homeworks/internal/generated"
+	grpctransport "github.com/20moonlight01/go_homeworks/internal/grpc"
+	grpcAdd "github.com/20moonlight01/go_homeworks/internal/grpc/trip/addposition"
+	grpcCreate "github.com/20moonlight01/go_homeworks/internal/grpc/trip/create"
+	grpcFinish "github.com/20moonlight01/go_homeworks/internal/grpc/trip/finish"
+	grpcGet "github.com/20moonlight01/go_homeworks/internal/grpc/trip/get"
+	grpcList "github.com/20moonlight01/go_homeworks/internal/grpc/trip/listpositions"
 	"github.com/20moonlight01/go_homeworks/internal/http/domainerror"
 	"github.com/20moonlight01/go_homeworks/internal/http/middleware"
 	httpService "github.com/20moonlight01/go_homeworks/internal/http/service"
@@ -24,6 +32,7 @@ import (
 	httpGet "github.com/20moonlight01/go_homeworks/internal/http/trip/get"
 	httpCreatePosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/create"
 	httpListPosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/list"
+	"github.com/20moonlight01/go_homeworks/internal/infra/kafka"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres/transaction"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
@@ -38,10 +47,11 @@ import (
 )
 
 type Container struct {
-	Config *config.Config
-	Logger *slog.Logger
-	Pool   *pgxpool.Pool
-	Server *http.Server
+	Config     *config.Config
+	Logger     *slog.Logger
+	Pool       *pgxpool.Pool
+	Server     *http.Server
+	GRPCServer *grpc.Server
 
 	shutdownTelemetry func(context.Context) error
 
@@ -49,7 +59,12 @@ type Container struct {
 	workerCancel  context.CancelFunc
 	workerWG      sync.WaitGroup
 
-	pushGateway *push.Gateway
+	consumerCancel      context.CancelFunc
+	consumerDrainCancel context.CancelFunc
+	consumerDone        chan struct{}
+
+	pushGateway   *push.Gateway
+	eventProducer *kafka.Producer
 }
 
 func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
@@ -57,9 +72,9 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	if err := lvl.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
 		lvl = slog.LevelInfo
 	}
-	logger := telemetry.NewLogger(lvl)
+	logger := telemetry.NewLogger(cfg.OTELServiceName, lvl)
 
-	shutdownTelemetry, err := telemetry.Init(ctx, cfg.OTELServiceName, logger)
+	shutdownTelemetry, err := telemetry.InitOTLP(ctx, cfg.OTELServiceName, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init telemetry: %w", err)
 	}
@@ -81,13 +96,34 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init metrics: %w", err)
 	}
 
+	eventProducer, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.TripEventsTopic, cfg.BrokerRequestTimeout)
+	if err != nil {
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init event producer: %w", err)
+	}
+
 	pending := positions.NewPendingSet()
 
 	createUC := create.NewUsecase(tripRepo, txManager, logger, metrics)
 	getUC := get.NewUsecase(tripRepo)
-	finishUC := finish.NewUsecase(tripRepo, txManager, logger, metrics)
+	finishUC := finish.NewUsecase(tripRepo, txManager, eventProducer, logger, metrics)
 	savePositionUC := savePosition.NewUsecase(tripRepo, txManager, logger, metrics, pending)
 	listPositionsUC := listPosition.NewUsecase(tripRepo, tripRepo)
+
+	grpcServer, err := grpctransport.NewServer(logger, &grpcAdapter{
+		create:        grpcCreate.NewHandler(createUC),
+		get:           grpcGet.NewHandler(getUC),
+		finish:        grpcFinish.NewHandler(finishUC),
+		addPosition:   grpcAdd.NewHandler(savePositionUC),
+		listPositions: grpcList.NewHandler(listPositionsUC),
+	})
+	if err != nil {
+		_ = eventProducer.Close()
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init grpc server: %w", err)
+	}
 
 	hCreate := httpCreate.NewHandler(createUC)
 	hGet := httpGet.NewHandler(getUC)
@@ -140,7 +176,14 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}
 
 	queue := make(chan model.StaleTrip, cfg.PositionQueueSize)
-	pushGateway := push.NewGateway(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout)
+	if err != nil {
+		grpcServer.Stop()
+		_ = eventProducer.Close()
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init push gateway: %w", err)
+	}
 
 	scanner := positions.NewScanner(
 		tripRepo,
@@ -158,8 +201,10 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		Logger:            logger,
 		Pool:              pool,
 		Server:            srv,
+		GRPCServer:        grpcServer,
 		shutdownTelemetry: shutdownTelemetry,
 		pushGateway:       pushGateway,
+		eventProducer:     eventProducer,
 	}
 
 	workerPool := positions.NewWorkerPool(
@@ -177,7 +222,9 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		workerPool.ActiveWorkers,
 	)
 	if err != nil {
-		pushGateway.Close()
+		_ = pushGateway.Close()
+		grpcServer.Stop()
+		_ = eventProducer.Close()
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("init worker metrics: %w", err)
@@ -200,17 +247,46 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}()
 	workerPool.Run(workerCtx)
 
+	consumer := kafka.NewConsumer(
+		cfg.BrokerBrokers,
+		cfg.ConsumerGroup,
+		cfg.TripCommandsTopic,
+		cfg.TripCommandsDLQTopic,
+		cfg.BrokerRequestTimeout,
+		tripcommands.NewHandler(createUC),
+		logger,
+	)
+	consumerCtx, consumerCancel := context.WithCancel(appCtx)
+	drainCtx, consumerDrainCancel := context.WithCancel(appCtx)
+	c.consumerCancel = consumerCancel
+	c.consumerDrainCancel = consumerDrainCancel
+	c.consumerDone = make(chan struct{})
+	go func() {
+		defer close(c.consumerDone)
+		if err := consumer.Run(consumerCtx, drainCtx); err != nil {
+			logger.ErrorContext(drainCtx, "trip commands consumer failed", "error", err)
+		}
+	}()
+
 	return c, nil
 }
 
 func (c *Container) Close(ctx context.Context) error {
 	c.scannerCancel()
+	c.consumerCancel()
 	defer c.workerCancel()
+	defer c.consumerDrainCancel()
 
 	done := make(chan error, 1)
 	go func() {
 		c.workerWG.Wait()
-		c.pushGateway.Close()
+		<-c.consumerDone
+		if err := c.pushGateway.Close(); err != nil {
+			c.Logger.WarnContext(ctx, "close push client failed", "error", err)
+		}
+		if err := c.eventProducer.Close(); err != nil {
+			c.Logger.WarnContext(ctx, "close event producer failed", "error", err)
+		}
 		err := c.shutdownTelemetry(ctx)
 		c.Pool.Close()
 		done <- err
