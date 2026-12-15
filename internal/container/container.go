@@ -35,6 +35,7 @@ import (
 	"github.com/20moonlight01/go_homeworks/internal/infra/kafka"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres/transaction"
+	"github.com/20moonlight01/go_homeworks/internal/infra/ratelimit"
 	"github.com/20moonlight01/go_homeworks/internal/infra/retry"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 	"github.com/20moonlight01/go_homeworks/internal/model"
@@ -190,7 +191,8 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}
 
 	queue := make(chan model.StaleTrip, cfg.PositionQueueSize)
-	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout, outgoingRetry)
+	pushLimiter := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst)
+	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout, outgoingRetry, pushLimiter)
 	if err != nil {
 		grpcServer.Stop()
 		_ = eventProducer.Close()

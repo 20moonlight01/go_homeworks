@@ -35,6 +35,8 @@ type Config struct {
 	PositionQueueSize     int32
 	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
+	PushRateLimitRPS      int32
+	PushRateLimitBurst    int32
 	Retry                 RetryConfig
 
 	BrokerBrokers        []string
@@ -133,6 +135,12 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.PushRequestTimeout, err = getDuration("PUSH_REQUEST_TIMEOUT"); err != nil {
+		return nil, err
+	}
+	if cfg.PushRateLimitRPS, err = getInt32("PUSH_RATE_LIMIT_RPS"); err != nil {
+		return nil, err
+	}
+	if cfg.PushRateLimitBurst, err = getInt32("PUSH_RATE_LIMIT_BURST"); err != nil {
 		return nil, err
 	}
 	if cfg.Retry, err = loadRetry(); err != nil {
