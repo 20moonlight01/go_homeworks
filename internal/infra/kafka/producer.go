@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"github.com/20moonlight01/go_homeworks/internal/domain/trip"
+	"github.com/20moonlight01/go_homeworks/internal/infra/retry"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
@@ -22,23 +23,30 @@ type messageWriter interface {
 type Producer struct {
 	topic     string
 	publisher messagePublisher
+	retrier   *retry.Retrier
 }
 
-func NewProducer(brokers []string, topic string, timeout time.Duration) (*Producer, error) {
+func NewProducer(brokers []string, topic string, timeout time.Duration, retrier *retry.Retrier) (*Producer, error) {
 	metrics, err := telemetry.NewKafkaMetrics(otel.Meter(telemetryScope))
 	if err != nil {
 		return nil, err
 	}
-	return &Producer{topic: topic, publisher: messagePublisher{
+	return &Producer{topic: topic, retrier: retrier, publisher: messagePublisher{
 		writer: newBrokerWriter(brokers, timeout), timeout: timeout, metrics: metrics,
 		tracing: newKafkaTracing(), propagatePublishSpan: true,
 	}}, nil
 }
 
 func (p *Producer) PublishTripCompleted(ctx context.Context, t *trip.Trip) error {
+	ctx, cancel := context.WithTimeout(ctx, p.publisher.timeout)
+	defer cancel()
+
 	msg, err := tripCompletedMessage(p.topic, t)
 	if err == nil {
-		err = p.publisher.publishMessage(ctx, msg)
+		err = p.retrier.Do(ctx, "kafka.publish", func(ctx context.Context) (retry.Decision, error) {
+			err := p.publisher.publishMessage(ctx, msg)
+			return retry.Decision{Retry: isRetryablePublishError(err)}, err
+		})
 	}
 	p.publisher.metrics.CountEventPublishResult(ctx, tripCompletedType, err)
 	if err != nil {

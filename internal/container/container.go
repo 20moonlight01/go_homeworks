@@ -35,6 +35,7 @@ import (
 	"github.com/20moonlight01/go_homeworks/internal/infra/kafka"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres/transaction"
+	"github.com/20moonlight01/go_homeworks/internal/infra/retry"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 	"github.com/20moonlight01/go_homeworks/internal/model"
 	"github.com/20moonlight01/go_homeworks/internal/repository/trip"
@@ -79,6 +80,19 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init telemetry: %w", err)
 	}
 
+	retryMetrics, err := telemetry.NewRetryMetrics(otel.Meter("tripgo-retry"))
+	if err != nil {
+		_ = shutdownTelemetry(ctx)
+		return nil, fmt.Errorf("init retry metrics: %w", err)
+	}
+	outgoingRetry := retry.New(retry.Policy{
+		MaxAttempts: int(cfg.Retry.MaxAttempts),
+		Initial:     cfg.Retry.Initial,
+		Max:         cfg.Retry.Max,
+		Multiplier:  cfg.Retry.Multiplier,
+		Jitter:      cfg.Retry.Jitter,
+	}, logger, retryMetrics)
+
 	pool, err := postgres.NewPool(ctx, cfg)
 	if err != nil {
 		_ = shutdownTelemetry(ctx)
@@ -96,7 +110,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init metrics: %w", err)
 	}
 
-	eventProducer, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.TripEventsTopic, cfg.BrokerRequestTimeout)
+	eventProducer, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, outgoingRetry)
 	if err != nil {
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
@@ -176,7 +190,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	}
 
 	queue := make(chan model.StaleTrip, cfg.PositionQueueSize)
-	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout)
+	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout, outgoingRetry)
 	if err != nil {
 		grpcServer.Stop()
 		_ = eventProducer.Close()
