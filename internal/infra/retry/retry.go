@@ -2,10 +2,11 @@ package retry
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"math"
-	"math/rand/v2"
 	"time"
 
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
@@ -69,7 +70,7 @@ func (r *Retrier) Do(ctx context.Context, operation string, attempt func(context
 		if decision.After != nil {
 			delay = *decision.After
 		} else {
-			delay = r.policy.delay(n-1, rand.Float64())
+			delay = r.policy.delay(n-1, jitterSample())
 		}
 		if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
 			r.metrics.RecordOutcome(ctx, operation, telemetry.RetryExhausted)
@@ -88,6 +89,12 @@ func (r *Retrier) budgetError(ctx context.Context, operation string, err error) 
 		r.metrics.RecordOutcome(ctx, operation, telemetry.RetryExhausted)
 	}
 	return err
+}
+
+func jitterSample() float64 {
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	return float64(binary.BigEndian.Uint64(buf[:])>>11) / (1 << 53)
 }
 
 func wait(ctx context.Context, delay time.Duration) error {
