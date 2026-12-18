@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -14,15 +15,19 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/20moonlight01/go_homeworks/internal/domain/trip"
+	"github.com/20moonlight01/go_homeworks/internal/infra/retry"
 	"github.com/20moonlight01/go_homeworks/internal/infra/telemetry"
 )
 
 func TestProducer_PublishTripCompleted(t *testing.T) {
 	const topic = "trip.events.v1"
 	writer := NewMockmessageWriter(gomock.NewController(t))
-	metrics, err := telemetry.NewKafkaMetrics(noop.NewMeterProvider().Meter(telemetryScope))
+	meter := noop.NewMeterProvider().Meter(telemetryScope)
+	metrics, err := telemetry.NewKafkaMetrics(meter)
 	require.NoError(t, err)
-	p := &Producer{topic: topic, publisher: messagePublisher{
+	retryMetrics, err := telemetry.NewRetryMetrics(meter)
+	require.NoError(t, err)
+	p := &Producer{topic: topic, retrier: retry.New(retry.Policy{MaxAttempts: 1}, slog.Default(), retryMetrics), publisher: messagePublisher{
 		writer: writer, timeout: 2 * time.Second, metrics: metrics,
 		tracing: newKafkaTracing(), propagatePublishSpan: true,
 	}}

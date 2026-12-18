@@ -27,6 +27,10 @@ import (
 
 const integrationTimeout = 2 * time.Second
 
+type noopTripInvalidator struct{}
+
+func (noopTripInvalidator) Invalidate(uuid.UUID) {}
+
 func TestConsumer_CreatesTripInDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -49,7 +53,7 @@ func TestConsumer_CreatesTripInDatabase(t *testing.T) {
 	metrics, err := telemetry.NewMetrics(repo.CountActive)
 	require.NoError(t, err)
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	usecase := create.NewUsecase(repo, transaction.NewManager(pool, integrationTimeout), logger, metrics)
+	usecase := create.NewUsecase(repo, transaction.NewManager(pool, integrationTimeout), logger, metrics, noopTripInvalidator{})
 	stop := topics.startConsumer(t, ctx, tripcommands.NewHandler(usecase), logger)
 	defer stop()
 

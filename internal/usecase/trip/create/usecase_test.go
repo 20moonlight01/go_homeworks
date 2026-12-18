@@ -42,9 +42,11 @@ func TestUsecase_Execute(t *testing.T) {
 			},
 		)
 		mockRepo.EXPECT().Save(gomock.Any(), gomock.Any()).Return(nil)
+		cache := NewMocktripInvalidator(ctrl)
+		cache.EXPECT().Invalidate(gomock.Any()).AnyTimes()
 		mockMetrics.EXPECT().IncTripsCreated(gomock.Any())
 
-		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics)
+		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics, cache)
 		tripData, err := uc.Execute(context.Background(), validReq)
 
 		require.NoError(t, err)
@@ -63,7 +65,7 @@ func TestUsecase_Execute(t *testing.T) {
 		logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 		mockMetrics := NewMockmetrics(ctrl)
 
-		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics)
+		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics, NewMocktripInvalidator(ctrl))
 
 		invalidReq := validReq
 		invalidReq.Price = -1
@@ -92,7 +94,7 @@ func TestUsecase_Execute(t *testing.T) {
 		)
 		mockRepo.EXPECT().Save(gomock.Any(), gomock.Any()).Return(trip.ErrDriverBusy)
 
-		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics)
+		uc := create.NewUsecase(mockRepo, mockTx, logger, mockMetrics, NewMocktripInvalidator(ctrl))
 		_, err := uc.Execute(context.Background(), validReq)
 
 		require.Error(t, err)
