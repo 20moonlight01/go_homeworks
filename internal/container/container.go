@@ -113,7 +113,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init metrics: %w", err)
 	}
 
-	tripCache, err := cache.New(tripRepo, cfg.CacheTTL, int(cfg.CacheMaxEntries), int(cfg.CacheShards), otel.Meter("tripgo-cache"))
+	tripCache, err := cache.New(tripRepo, cfg.CacheTTL, cfg.DBQueryTimeout, int(cfg.CacheMaxEntries), int(cfg.CacheShards), otel.Meter("tripgo-cache"))
 	if err != nil {
 		_ = shutdownTelemetry(ctx)
 		pool.Close()
@@ -201,7 +201,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 
 	queue := make(chan model.StaleTrip, cfg.PositionQueueSize)
 	pushLimiter := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst)
-	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout, outgoingRetry, pushLimiter)
+	pushGateway, err := push.NewGateway(cfg.PushGRPCAddr, cfg.PushRequestTimeout, outgoingRetry, pushLimiter, logger)
 	if err != nil {
 		grpcServer.Stop()
 		_ = eventProducer.Close()

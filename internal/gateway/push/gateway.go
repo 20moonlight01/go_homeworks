@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,9 +28,10 @@ type Gateway struct {
 	retrier      *retry.Retrier
 	limiter      *ratelimit.Bucket
 	limitMetrics *telemetry.RateLimitMetrics
+	logger       *slog.Logger
 }
 
-func NewGateway(addr string, timeout time.Duration, retrier *retry.Retrier, limiter *ratelimit.Bucket) (*Gateway, error) {
+func NewGateway(addr string, timeout time.Duration, retrier *retry.Retrier, limiter *ratelimit.Bucket, logger *slog.Logger) (*Gateway, error) {
 	metrics, err := newPushMetricsInterceptor()
 	if err != nil {
 		return nil, fmt.Errorf("init push gRPC metrics: %w", err)
@@ -50,7 +52,7 @@ func NewGateway(addr string, timeout time.Duration, retrier *retry.Retrier, limi
 	}
 	return &Gateway{
 		conn: conn, client: pushv1.NewPushServiceClient(conn), timeout: timeout,
-		retrier: retrier, limiter: limiter, limitMetrics: limitMetrics,
+		retrier: retrier, limiter: limiter, limitMetrics: limitMetrics, logger: logger,
 	}, nil
 }
 
@@ -65,9 +67,19 @@ func (g *Gateway) RequestPosition(ctx context.Context, tripId, driverId uuid.UUI
 		Data:        map[string]string{"trip_id": tripId.String()},
 	}
 	err := g.retrier.Do(ctx, sendOperation, func(ctx context.Context) (retry.Decision, error) {
+		waitStarted := time.Now()
 		throttled, err := g.limiter.Wait(ctx)
 		if err == nil || throttled {
 			g.limitMetrics.RecordDecision(ctx, sendOperation, throttled)
+		}
+		if throttled {
+			result := "token_acquired"
+			if err != nil {
+				result = "interrupted"
+			}
+			g.logger.WarnContext(ctx, "push rate limiter throttled request",
+				"operation", sendOperation, "wait_ms", time.Since(waitStarted).Milliseconds(), "result", result,
+			)
 		}
 		if err != nil {
 			return retry.Decision{}, err

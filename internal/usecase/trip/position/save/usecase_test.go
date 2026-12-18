@@ -29,7 +29,7 @@ func TestUsecase_InvalidatesTripAfterSavingPosition(t *testing.T) {
 		txm := NewMocktxManager(ctrl)
 		metrics := NewMockmetrics(ctrl)
 		canceller := NewMockpositionCanceller(ctrl)
-		tripCache, err := cache.New(reader, time.Minute, 1, 1, noop.NewMeterProvider().Meter("test"))
+		tripCache, err := cache.New(reader, time.Minute, time.Second, 1, 1, noop.NewMeterProvider().Meter("test"))
 		require.NoError(t, err)
 
 		id := uuid.New()
@@ -37,11 +37,11 @@ func TestUsecase_InvalidatesTripAfterSavingPosition(t *testing.T) {
 		before := &trip.Trip{Id: id, Status: trip.StatusActive}
 		after := &trip.Trip{Id: id, Status: trip.StatusActive, LastPositionAt: &at}
 		gomock.InOrder(
-			reader.EXPECT().GetByID(ctx, id).Return(before, nil),
+			reader.EXPECT().GetByID(gomock.Any(), id).Return(before, nil),
 			repo.EXPECT().SavePosition(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, p *trip.Position) (*trip.Position, error) {
 				return p, nil
 			}),
-			reader.EXPECT().GetByID(ctx, id).Return(after, nil),
+			reader.EXPECT().GetByID(gomock.Any(), id).Return(after, nil),
 		)
 		txm.EXPECT().Do(ctx, gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 			err := fn(ctx)

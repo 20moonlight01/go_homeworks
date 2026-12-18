@@ -14,15 +14,16 @@ import (
 )
 
 type Cache struct {
-	repo    tripReader
-	ttl     time.Duration
-	seed    maphash.Seed
-	shards  []shard
-	metrics *telemetry.CacheMetrics
+	repo        tripReader
+	ttl         time.Duration
+	readTimeout time.Duration
+	seed        maphash.Seed
+	shards      []shard
+	metrics     *telemetry.CacheMetrics
 }
 
-func New(repo tripReader, ttl time.Duration, maxEntries, shardCount int, meter metric.Meter) (*Cache, error) {
-	c := &Cache{repo: repo, ttl: ttl, seed: maphash.MakeSeed(), shards: make([]shard, shardCount)}
+func New(repo tripReader, ttl, readTimeout time.Duration, maxEntries, shardCount int, meter metric.Meter) (*Cache, error) {
+	c := &Cache{repo: repo, ttl: ttl, readTimeout: readTimeout, seed: maphash.MakeSeed(), shards: make([]shard, shardCount)}
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.capacity = maxEntries / shardCount
@@ -41,6 +42,9 @@ func New(repo tripReader, ttl time.Duration, maxEntries, shardCount int, meter m
 }
 
 func (c *Cache) GetByID(ctx context.Context, id uuid.UUID) (*trip.Trip, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
+	defer cancel()
+
 	s := c.shardFor(id)
 	miss := false
 	for {

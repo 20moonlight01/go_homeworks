@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 func newCache(t *testing.T, maxEntries, shards int) (*cache.Cache, *MocktripReader) {
 	t.Helper()
 	repo := NewMocktripReader(gomock.NewController(t))
-	c, err := cache.New(repo, time.Second, maxEntries, shards, noop.NewMeterProvider().Meter("test"))
+	c, err := cache.New(repo, time.Second, 3*time.Second, maxEntries, shards, noop.NewMeterProvider().Meter("test"))
 	require.NoError(t, err)
 	return c, repo
 }
@@ -32,7 +32,7 @@ func newCache(t *testing.T, maxEntries, shards int) (*cache.Cache, *MocktripRead
 func TestCache_MissLoadsFromRepository(t *testing.T) {
 	c, repo := newCache(t, 4, 2)
 	want := &trip.Trip{Id: uuid.New(), Status: trip.StatusActive}
-	repo.EXPECT().GetByID(t.Context(), want.Id).Return(want, nil)
+	repo.EXPECT().GetByID(gomock.Any(), want.Id).Return(want, nil)
 
 	got, err := c.GetByID(t.Context(), want.Id)
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestCache_HitSkipsRepository(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, repo := newCache(t, 4, 2)
 		want := &trip.Trip{Id: uuid.New(), Status: trip.StatusActive}
-		repo.EXPECT().GetByID(t.Context(), want.Id).Return(want, nil)
+		repo.EXPECT().GetByID(gomock.Any(), want.Id).Return(want, nil)
 		_, err := c.GetByID(t.Context(), want.Id)
 		require.NoError(t, err)
 
@@ -59,8 +59,8 @@ func TestCache_ExpiresAtTTLDespiteHit(t *testing.T) {
 		c, repo := newCache(t, 4, 2)
 		id := uuid.New()
 		gomock.InOrder(
-			repo.EXPECT().GetByID(t.Context(), id).Return(&trip.Trip{Id: id, Price: 1}, nil),
-			repo.EXPECT().GetByID(t.Context(), id).Return(&trip.Trip{Id: id, Price: 2}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), id).Return(&trip.Trip{Id: id, Price: 1}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), id).Return(&trip.Trip{Id: id, Price: 2}, nil),
 		)
 		getPrice := func() int64 {
 			got, err := c.GetByID(t.Context(), id)
@@ -80,10 +80,10 @@ func TestCache_EvictsLeastRecentlyUsed(t *testing.T) {
 		c, repo := newCache(t, 2, 1)
 		a, b, d := uuid.New(), uuid.New(), uuid.New()
 		gomock.InOrder(
-			repo.EXPECT().GetByID(t.Context(), a).Return(&trip.Trip{Id: a}, nil),
-			repo.EXPECT().GetByID(t.Context(), b).Return(&trip.Trip{Id: b}, nil),
-			repo.EXPECT().GetByID(t.Context(), d).Return(&trip.Trip{Id: d}, nil),
-			repo.EXPECT().GetByID(t.Context(), b).Return(&trip.Trip{Id: b}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), a).Return(&trip.Trip{Id: a}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), b).Return(&trip.Trip{Id: b}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), d).Return(&trip.Trip{Id: d}, nil),
+			repo.EXPECT().GetByID(gomock.Any(), b).Return(&trip.Trip{Id: b}, nil),
 		)
 		for _, id := range []uuid.UUID{a, b, a, d, a, b} {
 			got, err := c.GetByID(t.Context(), id)
@@ -100,7 +100,7 @@ func TestCache_OneHundredConcurrentMissesUseOneRead(t *testing.T) {
 		id := uuid.New()
 		release := make(chan struct{})
 		want := &trip.Trip{Id: id, Status: trip.StatusActive}
-		repo.EXPECT().GetByID(t.Context(), id).DoAndReturn(func(context.Context, uuid.UUID) (*trip.Trip, error) {
+		repo.EXPECT().GetByID(gomock.Any(), id).DoAndReturn(func(context.Context, uuid.UUID) (*trip.Trip, error) {
 			<-release
 			return want, nil
 		})
