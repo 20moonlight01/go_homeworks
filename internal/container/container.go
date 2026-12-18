@@ -32,6 +32,7 @@ import (
 	httpGet "github.com/20moonlight01/go_homeworks/internal/http/trip/get"
 	httpCreatePosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/create"
 	httpListPosition "github.com/20moonlight01/go_homeworks/internal/http/trip/position/list"
+	"github.com/20moonlight01/go_homeworks/internal/infra/cache"
 	"github.com/20moonlight01/go_homeworks/internal/infra/kafka"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres"
 	"github.com/20moonlight01/go_homeworks/internal/infra/postgres/transaction"
@@ -57,6 +58,7 @@ type Container struct {
 
 	shutdownTelemetry func(context.Context) error
 
+	cacheCancel   context.CancelFunc
 	scannerCancel context.CancelFunc
 	workerCancel  context.CancelFunc
 	workerWG      sync.WaitGroup
@@ -111,6 +113,13 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 		return nil, fmt.Errorf("init metrics: %w", err)
 	}
 
+	tripCache, err := cache.New(tripRepo, cfg.CacheTTL, int(cfg.CacheMaxEntries), int(cfg.CacheShards), otel.Meter("tripgo-cache"))
+	if err != nil {
+		_ = shutdownTelemetry(ctx)
+		pool.Close()
+		return nil, fmt.Errorf("init trip cache: %w", err)
+	}
+
 	eventProducer, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, outgoingRetry)
 	if err != nil {
 		_ = shutdownTelemetry(ctx)
@@ -120,10 +129,10 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 
 	pending := positions.NewPendingSet()
 
-	createUC := create.NewUsecase(tripRepo, txManager, logger, metrics)
-	getUC := get.NewUsecase(tripRepo)
-	finishUC := finish.NewUsecase(tripRepo, txManager, eventProducer, logger, metrics)
-	savePositionUC := savePosition.NewUsecase(tripRepo, txManager, logger, metrics, pending)
+	createUC := create.NewUsecase(tripRepo, txManager, logger, metrics, tripCache)
+	getUC := get.NewUsecase(tripCache)
+	finishUC := finish.NewUsecase(tripRepo, txManager, eventProducer, logger, metrics, tripCache)
+	savePositionUC := savePosition.NewUsecase(tripRepo, txManager, logger, metrics, pending, tripCache)
 	listPositionsUC := listPosition.NewUsecase(tripRepo, tripRepo)
 
 	grpcServer, err := grpctransport.NewServer(logger, &grpcAdapter{
@@ -250,6 +259,14 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 	workerPool.SetMetrics(workerMetrics)
 
 	appCtx := context.WithoutCancel(baseCtx)
+	cacheCtx, cacheCancel := context.WithCancel(appCtx)
+	c.cacheCancel = cacheCancel
+	c.workerWG.Go(func() {
+		logger.InfoContext(cacheCtx, "trip cache cleanup started")
+		tripCache.Run(cacheCtx)
+		logger.InfoContext(cacheCtx, "trip cache cleanup stopped")
+	})
+
 	scannerCtx, scannerCancel := context.WithCancel(appCtx)
 	workerCtx, workerCancel := context.WithCancel(appCtx)
 	c.scannerCancel = scannerCancel
@@ -288,6 +305,7 @@ func New(ctx, baseCtx context.Context, cfg *config.Config) (*Container, error) {
 }
 
 func (c *Container) Close(ctx context.Context) error {
+	c.cacheCancel()
 	c.scannerCancel()
 	c.consumerCancel()
 	defer c.workerCancel()

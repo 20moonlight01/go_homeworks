@@ -39,6 +39,10 @@ type Config struct {
 	PushRateLimitBurst    int32
 	Retry                 RetryConfig
 
+	CacheTTL        time.Duration
+	CacheMaxEntries int32
+	CacheShards     int32
+
 	BrokerBrokers        []string
 	BrokerRequestTimeout time.Duration
 	TripEventsTopic      string
@@ -146,8 +150,28 @@ func Load() (*Config, error) {
 	if cfg.Retry, err = loadRetry(); err != nil {
 		return nil, err
 	}
+	if err := cfg.loadCache(); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
+}
+
+func (cfg *Config) loadCache() error {
+	var err error
+	if cfg.CacheTTL, err = getDuration("CACHE_TTL"); err != nil {
+		return err
+	}
+	if cfg.CacheMaxEntries, err = getInt32("CACHE_MAX_ENTRIES"); err != nil {
+		return err
+	}
+	if cfg.CacheShards, err = getInt32("CACHE_SHARDS"); err != nil {
+		return err
+	}
+	if cfg.CacheShards > cfg.CacheMaxEntries {
+		return errors.New("CACHE_SHARDS must not exceed CACHE_MAX_ENTRIES")
+	}
+	return nil
 }
 
 func (cfg *Config) loadBroker() error {

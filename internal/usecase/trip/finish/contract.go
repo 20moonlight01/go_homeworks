@@ -24,6 +24,10 @@ type (
 		PublishTripCompleted(ctx context.Context, t *domain.Trip) error
 	}
 
+	tripInvalidator interface {
+		Invalidate(id uuid.UUID)
+	}
+
 	metrics interface {
 		IncTripsCompleted(ctx context.Context)
 	}
