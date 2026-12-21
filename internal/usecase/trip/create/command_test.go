@@ -42,8 +42,10 @@ func TestUsecase_ExecuteCommand_Duplicate(t *testing.T) {
 		}),
 		repo.EXPECT().InsertProcessedCommand(txCtx, commandID, gomock.Any()).Return(false, nil),
 	)
+	cache := NewMocktripInvalidator(ctrl)
+	cache.EXPECT().Invalidate(gomock.Any()).AnyTimes()
 	metrics.EXPECT().IncTripsCreated(ctx)
-	uc := create.NewUsecase(repo, txm, slog.New(slog.NewJSONHandler(io.Discard, nil)), metrics)
+	uc := create.NewUsecase(repo, txm, slog.New(slog.NewJSONHandler(io.Discard, nil)), metrics, cache)
 
 	created, err := uc.ExecuteCommand(ctx, commandID, req)
 	require.NoError(t, err)

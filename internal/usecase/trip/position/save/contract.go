@@ -19,6 +19,10 @@ type (
 		Do(ctx context.Context, fn func(ctx context.Context) error) error
 	}
 
+	tripInvalidator interface {
+		Invalidate(id uuid.UUID)
+	}
+
 	metrics interface {
 		IncPositionsSaved(ctx context.Context)
 	}

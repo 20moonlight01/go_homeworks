@@ -39,8 +39,10 @@ func TestUsecase_Execute(t *testing.T) {
 		mockMetrics.EXPECT().IncTripsCompleted(gomock.Any())
 		mockPublisher := NewMocktripCompletedPublisher(ctrl)
 		mockPublisher.EXPECT().PublishTripCompleted(gomock.Any(), activeTrip).Return(nil)
+		cache := NewMocktripInvalidator(ctrl)
+		cache.EXPECT().Invalidate(gomock.Any()).AnyTimes()
 
-		uc := finish.NewUsecase(mockRepo, mockTx, mockPublisher, logger, mockMetrics)
+		uc := finish.NewUsecase(mockRepo, mockTx, mockPublisher, logger, mockMetrics, cache)
 		result, err := uc.Execute(context.Background(), tripID)
 
 		require.NoError(t, err)
@@ -65,7 +67,7 @@ func TestUsecase_Execute(t *testing.T) {
 		)
 		mockRepo.EXPECT().GetByIDForUpdate(gomock.Any(), tripID).Return(nil, trip.ErrTripNotFound)
 
-		uc := finish.NewUsecase(mockRepo, mockTx, NewMocktripCompletedPublisher(ctrl), logger, mockMetrics)
+		uc := finish.NewUsecase(mockRepo, mockTx, NewMocktripCompletedPublisher(ctrl), logger, mockMetrics, NewMocktripInvalidator(ctrl))
 		_, err := uc.Execute(context.Background(), tripID)
 
 		require.Error(t, err)
@@ -90,7 +92,7 @@ func TestUsecase_Execute(t *testing.T) {
 		)
 		mockRepo.EXPECT().GetByIDForUpdate(gomock.Any(), tripID).Return(completedTrip, nil)
 
-		uc := finish.NewUsecase(mockRepo, mockTx, NewMocktripCompletedPublisher(ctrl), logger, mockMetrics)
+		uc := finish.NewUsecase(mockRepo, mockTx, NewMocktripCompletedPublisher(ctrl), logger, mockMetrics, NewMocktripInvalidator(ctrl))
 		_, err := uc.Execute(context.Background(), tripID)
 
 		require.Error(t, err)

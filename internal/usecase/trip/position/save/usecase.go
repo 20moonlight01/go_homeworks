@@ -16,6 +16,7 @@ type Usecase struct {
 	logger    *slog.Logger
 	metrics   metrics
 	canceller positionCanceller
+	cache     tripInvalidator
 }
 
 type Request struct {
@@ -31,6 +32,7 @@ func NewUsecase(
 	logger *slog.Logger,
 	metrics metrics,
 	canceller positionCanceller,
+	cache tripInvalidator,
 ) *Usecase {
 	return &Usecase{
 		repo:      repo,
@@ -38,6 +40,7 @@ func NewUsecase(
 		logger:    logger,
 		metrics:   metrics,
 		canceller: canceller,
+		cache:     cache,
 	}
 }
 
@@ -58,6 +61,7 @@ func (u *Usecase) Execute(ctx context.Context, req Request) (*trip.Position, err
 		return nil, err
 	}
 
+	u.cache.Invalidate(result.TripId)
 	u.canceller.Cancel(result.TripId)
 
 	u.metrics.IncPositionsSaved(ctx)

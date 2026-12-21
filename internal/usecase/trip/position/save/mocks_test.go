@@ -95,6 +95,42 @@ func (mr *MocktxManagerMockRecorder) Do(ctx, fn any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Do", reflect.TypeOf((*MocktxManager)(nil).Do), ctx, fn)
 }
 
+// MocktripInvalidator is a mock of tripInvalidator interface.
+type MocktripInvalidator struct {
+	ctrl     *gomock.Controller
+	recorder *MocktripInvalidatorMockRecorder
+	isgomock struct{}
+}
+
+// MocktripInvalidatorMockRecorder is the mock recorder for MocktripInvalidator.
+type MocktripInvalidatorMockRecorder struct {
+	mock *MocktripInvalidator
+}
+
+// NewMocktripInvalidator creates a new mock instance.
+func NewMocktripInvalidator(ctrl *gomock.Controller) *MocktripInvalidator {
+	mock := &MocktripInvalidator{ctrl: ctrl}
+	mock.recorder = &MocktripInvalidatorMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MocktripInvalidator) EXPECT() *MocktripInvalidatorMockRecorder {
+	return m.recorder
+}
+
+// Invalidate mocks base method.
+func (m *MocktripInvalidator) Invalidate(id uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Invalidate", id)
+}
+
+// Invalidate indicates an expected call of Invalidate.
+func (mr *MocktripInvalidatorMockRecorder) Invalidate(id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Invalidate", reflect.TypeOf((*MocktripInvalidator)(nil).Invalidate), id)
+}
+
 // Mockmetrics is a mock of metrics interface.
 type Mockmetrics struct {
 	ctrl     *gomock.Controller

@@ -14,14 +14,16 @@ type Usecase struct {
 	txm     txManager
 	logger  *slog.Logger
 	metrics metrics
+	cache   tripInvalidator
 }
 
-func NewUsecase(repo tripRepository, txm txManager, logger *slog.Logger, metrics metrics) *Usecase {
+func NewUsecase(repo tripRepository, txm txManager, logger *slog.Logger, metrics metrics, cache tripInvalidator) *Usecase {
 	return &Usecase{
 		repo:    repo,
 		txm:     txm,
 		logger:  logger,
 		metrics: metrics,
+		cache:   cache,
 	}
 }
 
@@ -76,6 +78,7 @@ func (u *Usecase) execute(ctx context.Context, req Request, commandID *uuid.UUID
 		return nil, err
 	}
 
+	u.cache.Invalidate(t.Id)
 	u.metrics.IncTripsCreated(ctx)
 
 	u.logger.InfoContext(ctx, "trip created", "trip_id", t.Id)
